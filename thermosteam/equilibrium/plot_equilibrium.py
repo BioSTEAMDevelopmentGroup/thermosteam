@@ -672,7 +672,6 @@ def plot_lle_ternary_diagram(
     binodal = np.clip([xs, ys, 100 - xs - ys], 0, None).T
     binodal /= binodal.sum(axis=1, keepdims=True) / 100
     fig, tax = ternary.figure(scale=100)
-    label = "-".join(IDs) + " Phase Diagram"
     tax.boundary(linewidth=2.0)
     tax.gridlines(color=colors.grey_tint.RGBn, multiple=10)
     fontsize = 12
@@ -688,7 +687,7 @@ def plot_lle_ternary_diagram(
     tax.bottom_axis_label(f'{C} wt. %', fontsize=fontsize,
                           offset=offset)
     if color is None: color = 'k'
-    tax.plot(binodal, c=colors.neutral_shade.RGBn, label=label)
+    tax.plot(binodal, c=colors.neutral_shade.RGBn)
     
     if tie_line_points is None:
         assert N_tie_lines, "must specify number of tie lines if no equilibrium points are given"
