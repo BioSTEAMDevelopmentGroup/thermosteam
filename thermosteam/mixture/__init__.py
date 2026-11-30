@@ -17,7 +17,7 @@ from numpy.typing import NDArray
 from thermo import eos_mix
 from .. import units_of_measure as thermo_units
 from ..base import PhaseHandle, MockPhaseTHandle, MockPhaseTPHandle, SparseVector, sparse
-from ..equilibrium.bubble_point import BubblePoint, bubble_point_P_error_phi, solve_bubble_point_P
+from ..equilibrium.bubble_point import bubble_point_P_error_phi, solve_bubble_point_P
 from .ideal_mixture_model import (
     SinglePhaseIdealTMixtureModel,
     IdealTMixtureModel, 
@@ -1032,11 +1032,7 @@ class EOSMixture(Mixture):
         z, Psats, y, phi_l, phi_g, pcf, P_guess = self.bubble_point_variables(eos, eos_index, T)
         error_args = (T, z, Psats, y, phi_l, phi_g, pcf) # Vapor composition, y, is updated in place
         if bubble_point_P_error_phi(P, *error_args) >= 0: return P, y # Not superheated
-        P_bub = solve_bubble_point_P(
-            bubble_point_P_error_phi, error_args, max(P_guess, P), 
-            BubblePoint.Pmin_factor * P_guess, BubblePoint.Pmax_factor * P_guess,
-            BubblePoint.P_tol, BubblePoint.maxiter
-        )
+        P_bub = solve_bubble_point_P(bubble_point_P_error_phi, error_args, max(P_guess, P))
         if P_bub <= P: return P, y
         eos_g, _, _, _ = self.eos_args('g', self.vapor_mol(index, y), T, P_bub)
         if hasattr(eos_g, 'Z_g'): return P_bub, y

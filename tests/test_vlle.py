@@ -98,9 +98,32 @@ def test_vlle_dew_point_with_second_liquid():
     s.vlle(T=352., P=P) # Below the dew point: not all vapor
     assert s.imol['g'].sum() / s.F_mol < 0.5
 
+def test_vlle_warm_start_keeps_second_liquid():
+    # Regression: with bubble and dew points available (V, H, or S specifications),
+    # warm starts from the dew point (hot start) or from previous phase flows
+    # lost the octane-rich liquid (e.g., V = 0.68 for a specification of V = 0.1)
+    tmo.settings.set_thermo(['Water', 'Ethanol', 'Octane'], cache=True)
+    flows = dict(Water=100, Octane=40, Ethanol=5)
+    s = tmo.Stream(None, **flows)
+    s.vlle(V=0.1, P=P)
+    assert_allclose(s.vapor_fraction, 0.1, atol=1e-6)
+    # Warm starts as in the vapor fraction solver: from the dew point state,
+    # then from three phases
+    s = tmo.Stream(None, **flows)
+    vlle = s.vlle
+    vlle._setup(None)
+    vlle.bubble_point_at_P(P)
+    vlle.dew_point_at_P(P)
+    for T in (359.3848, 358.8910):
+        vlle._set_TP(T, P)
+        fresh = tmo.Stream(None, **flows)
+        fresh.vlle(T=T, P=P)
+        assert_allclose(s.vapor_fraction, fresh.vapor_fraction, atol=1e-6)
+
 if __name__ == '__main__':
     for case in cases:
         test_vlle_phase_fractions(*case)
         test_vlle_equal_fugacities(*case)
     test_vlle_subcooled_liquid_split_depends_on_temperature()
     test_vlle_dew_point_with_second_liquid()
+    test_vlle_warm_start_keeps_second_liquid()

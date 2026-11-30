@@ -564,6 +564,13 @@ class VLLE(Equilibrium, phases='Llg'):
             result = self._initial_phase_flows_at_TP(T, P)
             if result is None: return
             new_subdata = self._iter_phase_flows_at_TP(*result, T, P)
+        elif use_points and not (new_subdata.sum(axis=1) > 0.).all():
+            # Starting from previous phase flows or a hot start (interpolated 
+            # between the bubble and dew points), the iteration may lose a phase 
+            # (e.g., a second liquid). Verify the phases by stability analysis.
+            result = self._initial_phase_flows_at_TP(T, P)
+            if result is None: return
+            new_subdata = self._iter_phase_flows_at_TP(*result, T, P)
         if (new_subdata.sum(axis=1) > 0.).all(): # Three phases are required
             new_subdata = self._simultaneous_correction(new_subdata, T, P, z)
         self._data[:, indices] = self._total * new_subdata
@@ -1354,9 +1361,12 @@ class VLLE(Equilibrium, phases='Llg'):
                 thermal_condition.T = T_bubble
                 return
             T_dew = self.dew_point_at_P(P)
+            # Guess temperature by linear interpolation of the vapor fraction
+            # (the solver's own first guess may deviate near the bounds)
+            T_guess = T_bubble + V * (T_dew - T_bubble)
             flx.IQ_interpolation(
                 self._V_hat_err_at_T, T_bubble, T_dew,
-                V_bubble - V, 1. - V, xtol=1e-6, ytol=1e-6, args=(V,),
+                V_bubble - V, 1. - V, T_guess, xtol=1e-6, ytol=1e-6, args=(V,),
                 checkiter=False, checkbounds=False,
                 maxiter=100,
             )
