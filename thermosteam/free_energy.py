@@ -12,6 +12,9 @@ Free energy functors for Chemical objects.
 from .constants import R
 from .base import functor, PhaseTFunctorBuilder, PhaseTPFunctorBuilder
 from math import log
+from numpy.polynomial.legendre import leggauss
+
+gauss_points, gauss_weights = leggauss(16)
     
 def get_excess_energy(eos, T, P, free_energy, phase):
     eos = eos.to(T, P)
@@ -20,6 +23,110 @@ def get_excess_energy(eos, T, P, free_energy, phase):
     except: # Maybe identified closer to another phase near supercritical conditions (doesn't matter)
         name = f"{free_energy}_dep_g" if phase == 'l' else f"{free_energy}_dep_l"
         return getattr(eos, name)
+
+def saturated_liquid_entropy_compensation(eos, T):
+    """
+    Return -int(V_sat dPsat / T) along the saturated liquid from the normal
+    boiling point to T. Above the normal boiling point, the reference liquid
+    follows the saturation pressure, so its entropy changes by
+    (Cn_l dT - V_sat dPsat) / T rather than Cn_l dT / T.
+
+    """
+    Tb = eos.Tsat(101325.)
+    if T <= Tb: return 0.
+    Ts = 0.5 * (T - Tb) * gauss_points + 0.5 * (T + Tb)
+    f = [eos.to(Ti, eos.Psat(Ti)).V_l * eos.dPsat_dT(Ti) / Ti for Ti in Ts]
+    return -0.5 * (T - Tb) * (gauss_weights * f).sum()
+
+def get_liquid_reference_state(eos, T):
+    """
+    Return the temperature and pressure of the reference liquid at T: 1 atm or,
+    if higher, the saturation pressure (the critical point at supercritical
+    temperatures). A liquid root always exists at the reference state.
+
+    """
+    if T < eos.Tc:
+        return T, max(101325., eos.Psat(T))
+    else:
+        return eos.Tc, eos.Pc
+
+def get_liquid_reference_volume(eos, T):
+    T_iso, P_star = get_liquid_reference_state(eos, T)
+    return eos.to(T_iso, P_star).V_l
+
+def get_liquid_extension_volume(eos, T):
+    """
+    Return the volume (and its temperature derivative) that extends the liquid
+    Gibbs energy linearly below the reference pressure. It is the reference
+    liquid volume up to 0.9 Tc and blends smoothly (cubic Hermite) to the
+    critical volume with zero slope at Tc, so that the extension remains bounded
+    and continuous across the critical temperature.
+
+    """
+    Tc = eos.Tc
+    if T >= Tc: return eos.Vc, 0.
+    T_cap = 0.9 * Tc
+    dT = 1e-3
+    if T <= T_cap:
+        V = get_liquid_reference_volume(eos, T)
+        dV_dT = (get_liquid_reference_volume(eos, T + dT) - get_liquid_reference_volume(eos, T - dT)) / (2 * dT)
+        return V, dV_dT
+    V0 = get_liquid_reference_volume(eos, T_cap)
+    dV0_dT = (get_liquid_reference_volume(eos, T_cap + dT) - get_liquid_reference_volume(eos, T_cap - dT)) / (2 * dT)
+    h = Tc - T_cap
+    t = (T - T_cap) / h
+    t2 = t * t
+    t3 = t2 * t
+    V = (2 * t3 - 3 * t2 + 1) * V0 + (t3 - 2 * t2 + t) * h * dV0_dT + (3 * t2 - 2 * t3) * eos.Vc
+    dV_dT = ((6 * t2 - 6 * t) * V0 + (3 * t2 - 4 * t + 1) * h * dV0_dT + (6 * t - 6 * t2) * eos.Vc) / h
+    return V, dV_dT
+
+def get_liquid_pressure_correction(eos, T, P, free_energy):
+    """
+    Return the change in liquid energy (H or S) from the reference liquid to P,
+    plus the saturated liquid entropy compensation. Above the reference
+    pressure, the change follows the EOS isotherm. Below the reference pressure
+    (a hypothetical liquid), the Gibbs energy is extended linearly in pressure
+    with the reference liquid volume. Both are consistent across isobaric and
+    isothermal paths (dH = T dS + V dP).
+
+    """
+    if eos.Tc is None: return 0. # Ideal gas
+    T_iso, P_star = get_liquid_reference_state(eos, T)
+    if P >= P_star:
+        correction = (
+            get_excess_energy(eos, T_iso, P, free_energy, 'l')
+            - get_excess_energy(eos, T_iso, P_star, free_energy, 'l')
+        )
+        if free_energy == 'S': correction -= R * log(P / P_star) # Ideal gas entropy
+    else: # G = G_ref(T) + V_x(T) * (P - P_star(T))
+        V_x, dV_x_dT = get_liquid_extension_volume(eos, T)
+        if T_iso == T and P_star > 101325.:
+            dP_star_dT = eos.dPsat_dT(T)
+            V_ref = eos.to(T, P_star).V_l
+        else:
+            dP_star_dT = V_ref = 0.
+        S_correction = -dV_x_dT * (P - P_star) + (V_x - V_ref) * dP_star_dT
+        if free_energy == 'H':
+            correction = V_x * (P - P_star) + T * S_correction
+        else:
+            correction = S_correction
+    if free_energy == 'S': correction += saturated_liquid_entropy_compensation(eos, T_iso)
+    return correction
+
+def get_liquid_reference_departure(eos, T, P, free_energy):
+    """
+    Return the departure (H or S) of the pure liquid at T and P excluding its
+    pressure correction (i.e., the departure minus the excess energy), which is
+    evaluated at the reference liquid state where a liquid root always exists.
+
+    """
+    if eos.Tc is None: return 0. # Ideal gas
+    T_iso, P_star = get_liquid_reference_state(eos, T)
+    departure = get_excess_energy(eos, T_iso, P_star, free_energy, 'l')
+    if free_energy == 'S':
+        departure += R * log(P / P_star) - saturated_liquid_entropy_compensation(eos, T_iso)
+    return departure
 
 @functor(var='H')
 def Enthalpy(T, P, Cn, T_ref, H_ref):
@@ -150,14 +257,12 @@ def Excess_Liquid_Enthalpy_Ref_Liquid(T, P, ref=False):
     return 0
 
 @functor(var='H.l')
-def Excess_Liquid_Enthalpy_Ref_Gas(T, P, eos, ref=False):
-    if ref: return get_excess_energy(eos, T, 101325, 'H', 'l')
-    if P != 101325:
-        dH_dep_l = get_excess_energy(eos, T, P, 'H', 'l') - get_excess_energy(eos, T, 101325, 'H', 'l')
-    else:
-        dH_dep_l = 0.
-    return dH_dep_l
-    
+def Excess_Liquid_Enthalpy_Ref_Gas(T, P, eos, H_correction_ref, ref=False):
+    # Liquid enthalpy correction for pressure relative to the reference liquid,
+    # which is zero at the reference temperature and pressure
+    if ref: return get_liquid_reference_departure(eos, T, P, 'H') + H_correction_ref
+    return get_liquid_pressure_correction(eos, T, P, 'H') - H_correction_ref
+
 @functor(var='H.l')
 def Excess_Liquid_Enthalpy_Ref_Solid(T, P, ref=False):
     return 0
@@ -190,9 +295,10 @@ def Excess_Gas_Enthalpy_Ref_Liquid(T, P, eos, H_dep_Tb_Pb_g, ref=False):
 def Excess_Gas_Enthalpy_Ref_Solid(T, ref=False):
     return 0
 
+# The liquid departure is referenced to the liquid at 1 atm regardless of the reference phase
 ExcessEnthalpyRefLiquid = PhaseTPFunctorBuilder('H_excess',
                                                Excess_Solid_Enthalpy_Ref_Liquid.functor,
-                                               Excess_Liquid_Enthalpy_Ref_Liquid.functor,
+                                               Excess_Liquid_Enthalpy_Ref_Gas.functor,
                                                Excess_Gas_Enthalpy_Ref_Liquid.functor)
 
 ExcessEnthalpyRefSolid = PhaseTPFunctorBuilder('H_excess',
@@ -210,14 +316,12 @@ def Excess_Liquid_Entropy_Ref_Liquid(T, P, ref=False):
     return 0
 
 @functor(var='S.l')
-def Excess_Liquid_Entropy_Ref_Gas(T, P, eos, ref=False):
-    if ref: return get_excess_energy(eos, T, 101325, 'S', 'l')
-    if P != 101325:
-        dS_dep_l = get_excess_energy(eos, T, P, 'S', 'l') - get_excess_energy(eos, T, 101325, 'S', 'l')
-    else:
-        dS_dep_l = 0.
-    return dS_dep_l
-    
+def Excess_Liquid_Entropy_Ref_Gas(T, P, eos, S_correction_ref, ref=False):
+    # Liquid entropy correction for pressure relative to the reference liquid,
+    # which is zero at the reference temperature and pressure
+    if ref: return get_liquid_reference_departure(eos, T, P, 'S') + S_correction_ref
+    return get_liquid_pressure_correction(eos, T, P, 'S') - S_correction_ref
+
 @functor(var='S.l')
 def Excess_Liquid_Entropy_Ref_Solid(T, P, ref=False):
     return 0
@@ -250,9 +354,10 @@ def Excess_Gas_Entropy_Ref_Liquid(T, P, eos,  S_dep_Tb_Pb_g, ref=False):
 def Excess_Gas_Entropy_Ref_Solid(T, P, ref=False):
     return 0
 
+# The liquid departure is referenced to the liquid at 1 atm regardless of the reference phase
 ExcessEntropyRefLiquid = PhaseTPFunctorBuilder('S_excess',
                                               Excess_Solid_Entropy_Ref_Liquid.functor,
-                                              Excess_Liquid_Entropy_Ref_Liquid.functor,
+                                              Excess_Liquid_Entropy_Ref_Gas.functor,
                                               Excess_Gas_Entropy_Ref_Liquid.functor)
 
 ExcessEntropyRefSolid = PhaseTPFunctorBuilder('S_excess',

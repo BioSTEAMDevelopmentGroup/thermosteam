@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from thermo import eos_mix
 from .. import units_of_measure as thermo_units
 from ..base import PhaseHandle, MockPhaseTHandle, MockPhaseTPHandle, SparseVector, sparse
+from ..equilibrium.bubble_point import BubblePoint, bubble_point_P_error_phi, solve_bubble_point_P
 from .ideal_mixture_model import (
     SinglePhaseIdealTMixtureModel,
     IdealTMixtureModel, 
@@ -824,7 +825,7 @@ class EOSMixture(Mixture):
         'kappa', 'sigma', 'epsilon', 'MWs', 
         'H_ideal', 'S_ideal', 
         'H_excess', 'S_excess', 
-        'eos_cache', 'active_eos', 
+        'eos_cache', 'active_eos', 'Phi', 'PCF', 
     )
     chemsep_db = None
     
@@ -847,6 +848,10 @@ class EOSMixture(Mixture):
         
         # Ensure consistent equation of state
         eos_chemicals = [i for _, i in eos_chemical_index.values()]
+        # Fugacity coefficients and Poyinting correction factors for the superheat
+        # test and bubble point of liquids (Thermo objects set their own)
+        self.Phi = getattr(tmo.equilibrium, type(self).EOS.__name__.replace('MIX', '') + 'FugacityCoefficients')
+        self.PCF = tmo.equilibrium.MockPoyintingCorrectionFactors
         eos_mix = self.eos_args('g', np.ones(len(eos_chemicals)), 298.15, 101325)[0]
         if eos_mix is not None: 
             for chemical, eos in zip(eos_chemicals, eos_mix.pures()):
@@ -927,7 +932,7 @@ class EOSMixture(Mixture):
                 eos_mol += j
         zs = [i / eos_mol for i in mol_subset]
         eos_chemicals = tuple(chemical_subset)
-        key = eos_chemicals
+        key = (eos_chemicals, phase) # EOS objects keep the root (phase) they were created with
         cache = self.eos_cache
         only_g = phase == 'g'
         only_l = phase == 'l'
@@ -947,7 +952,7 @@ class EOSMixture(Mixture):
                     kijs = tmo.equilibrium.get_kijs(self.chemsep_db, eos_chemicals)
                 except:
                     kijs = None
-            if key == ():
+            if eos_chemicals == ():
                 eos = None
             else:
                 eos = self.EOS(
@@ -993,26 +998,152 @@ class EOSMixture(Mixture):
             dH_dep_dzs[i] -= H_excess[j](T, P, ref=True)
         return dH_dep_dzs
 
+    def bubble_point_variables(self, eos, eos_index, T):
+        """
+        Return the liquid composition, saturation pressures [Pa], vapor 
+        composition guess, liquid and vapor fugacity coefficients (`Phi`), 
+        Poyinting correction factors (`PCF`), and an ideal bubble pressure 
+        guess [Pa] for the phi-phi bubble point error function shared with 
+        `BubblePoint`.
+        
+        """
+        eos_chemicals = dict(self.eos_chemical_index.values())
+        chemicals = [eos_chemicals[i] for i in eos_index]
+        z = np.array(eos.zs)
+        Psats = np.array([i.Psat(T) for i in chemicals])
+        z_Psats = z * Psats
+        P_guess = z_Psats.sum()
+        y = z_Psats / P_guess
+        phi_l = self.Phi(chemicals, 'l')
+        phi_g = self.Phi(chemicals, 'g')
+        pcf = self.PCF(chemicals)
+        return z, Psats, y, phi_l, phi_g, pcf, P_guess
+    
+    def liquid_bubble_point(self, mol, eos, index, eos_index, T, P):
+        """
+        Return the bubble pressure [Pa] and vapor composition of the EOS 
+        chemicals in the liquid at T if the liquid is superheated at P (i.e., 
+        P is below its bubble pressure); otherwise return P and an estimate 
+        of the incipient vapor composition. At most one bubble point is solved, 
+        using the same algorithm as `BubblePoint`. A bubble point requires a 
+        coexisting vapor root (e.g., there is none above the critical point).
+        
+        """
+        z, Psats, y, phi_l, phi_g, pcf, P_guess = self.bubble_point_variables(eos, eos_index, T)
+        error_args = (T, z, Psats, y, phi_l, phi_g, pcf) # Vapor composition, y, is updated in place
+        if bubble_point_P_error_phi(P, *error_args) >= 0: return P, y # Not superheated
+        P_bub = solve_bubble_point_P(
+            bubble_point_P_error_phi, error_args, max(P_guess, P), 
+            BubblePoint.Pmin_factor * P_guess, BubblePoint.Pmax_factor * P_guess,
+            BubblePoint.P_tol, BubblePoint.maxiter
+        )
+        if P_bub <= P: return P, y
+        eos_g, _, _, _ = self.eos_args('g', self.vapor_mol(index, y), T, P_bub)
+        if hasattr(eos_g, 'Z_g'): return P_bub, y
+        return P, y
+    
+    def vapor_mol(self, index, y):
+        """Return molar flows of a vapor with composition y of the EOS chemicals in `index`."""
+        mol_g = np.zeros(len(self.chemicals))
+        mol_g[[i for i in index if i in self.eos_chemical_index]] = y
+        return mol_g
+    
+    def bubble_curve_derivatives(self, mol, index, T, P_bub, y):
+        """
+        Return the liquid volume [m^3/mol] of the EOS chemicals at the bubble 
+        point, its total temperature derivative along the bubble pressure curve, 
+        the slope of the bubble pressure curve [Pa/K], and the isothermal 
+        compressibility derivative of the liquid volume, dV/dP [m^3/mol/Pa].
+        The bubble pressure slope follows from the bubble point condition 
+        (Clapeyron-like), so no additional bubble points are solved.
+        
+        """
+        eos_l, _, _, _ = self.eos_args('l', mol, T, P_bub)
+        eos_g, _, _, _ = self.eos_args('g', self.vapor_mol(index, y), T, P_bub)
+        dlnK_dT = np.array(eos_l.dlnphis_dT('l')) - np.array(eos_g.dlnphis_dT('g'))
+        dlnK_dP = np.array(eos_l.dlnphis_dP('l')) - np.array(eos_g.dlnphis_dP('g'))
+        dP_dT = -(y * dlnK_dT).sum() / (y * dlnK_dP).sum()
+        dV_dP = eos_l.dV_dP_l
+        V = eos_l.V_l
+        dV_dT = eos_l.dV_dT_l + dV_dP * dP_dT
+        return V, dV_dT, dP_dT, dV_dP
+    
     def Cn(self, phase, mol, T, P=101325):
+        """Return heat capacity [J/mol/K]. See `H` for superheated liquids."""
+        if phase == 'l':
+            eos, index, eos_index, eos_mol = self.eos_args(phase, mol, T, P)
+            if eos is not None:
+                P_bub, y = self.liquid_bubble_point(mol, eos, index, eos_index, T, P)
+                if P_bub > P:
+                    V, dV_dT, dP_dT, dV_dP = self.bubble_curve_derivatives(mol, index, T, P_bub, y)
+                    # Second derivative of the bubble liquid volume from predicted
+                    # bubble points at T +/- dT (no additional bubble point solves)
+                    dT = 1e-3
+                    dV_dT_bounds = []
+                    for sign in (1, -1):
+                        T_i = T + sign * dT
+                        P_i = P_bub + sign * dT * dP_dT
+                        *args, _ = self.bubble_point_variables(eos, eos_index, T_i)
+                        y_i = args[2]
+                        y_i[:] = y
+                        bubble_point_P_error_phi(P_i, T_i, *args) # Updates y_i in place
+                        V_i, dV_dT_i, dP_dT_i, dV_dP_i = self.bubble_curve_derivatives(mol, index, T_i, P_i, y_i)
+                        dV_dT_bounds.append(dV_dT_i)
+                    dV_dT_plus, dV_dT_minus = dV_dT_bounds
+                    d2V_dT2 = (dV_dT_plus - dV_dT_minus) / (2 * dT)
+                    return self.EOS_Cn(phase, mol, T, P_bub) + T * eos_mol * (dV_dP * dP_dT * dP_dT - d2V_dT2 * (P - P_bub))
+        return self.EOS_Cn(phase, mol, T, P)
+    
+    def H(self, phase, mol, T, P):
+        """
+        Return enthalpy [J/mol]. Below its bubble pressure (superheated), the 
+        liquid Gibbs energy is extended linearly in pressure from the bubble 
+        point, G = G_bub(T) + V_bub(T) * (P - P_bub(T)), so that enthalpy and 
+        entropy remain consistent (dH = T dS + V dP) and never depend on 
+        metastable or missing liquid roots.
+        
+        """
+        if phase == 'l':
+            eos, index, eos_index, eos_mol = self.eos_args(phase, mol, T, P)
+            if eos is not None:
+                P_bub, y = self.liquid_bubble_point(mol, eos, index, eos_index, T, P)
+                if P_bub > P:
+                    V, dV_dT, dP_dT, dV_dP = self.bubble_curve_derivatives(mol, index, T, P_bub, y)
+                    return self.EOS_H(phase, mol, T, P_bub) + (V - T * dV_dT) * (P - P_bub) * eos_mol
+        return self.EOS_H(phase, mol, T, P)
+    
+    def S(self, phase, mol, T, P):
+        """Return entropy [J/mol/K]. See `H` for superheated liquids."""
+        if phase == 'l':
+            eos, index, eos_index, eos_mol = self.eos_args(phase, mol, T, P)
+            if eos is not None:
+                P_bub, y = self.liquid_bubble_point(mol, eos, index, eos_index, T, P)
+                if P_bub > P:
+                    V, dV_dT, dP_dT, dV_dP = self.bubble_curve_derivatives(mol, index, T, P_bub, y)
+                    return self.EOS_S(phase, mol, T, P_bub) - dV_dT * (P - P_bub) * eos_mol
+        return self.EOS_S(phase, mol, T, P)
+    
+    def EOS_Cn(self, phase, mol, T, P=101325):
+        """Return heat capacity [J/mol/K] from the EOS root of the given phase."""
         Cn = self.Cn_ideal(phase, mol, T, P)
         if phase == 's': return Cn
         eos, index, eos_index, eos_mol = self.eos_args(
             phase, mol, T, P
         )
         if eos is None: return Cn
-        excess_ref = sum([
-            mol[eos_index[i]] * get_departure_property(
-                eos.to_TPV_pure(T=T, P=101325, V=None, i=i),
-                'Cp', 
-                phase
-            )
-            for i in range(eos.N)
-        ])
-        Cn += get_departure_property(eos, 'Cp', phase) * eos_mol - excess_ref
+        # Temperature derivative of the reference departures used by H (central difference)
+        H_excess = self.H_excess[phase]
+        dT = 1e-3
+        dH_ref_dT = 0
+        for i, z in zip(eos_index, eos.zs):
+            H_excess_i = H_excess[i]
+            dH_ref_dT += z * (H_excess_i(T + dT, P, ref=True) - H_excess_i(T - dT, P, ref=True))
+        dH_ref_dT /= 2 * dT
+        Cn += (get_departure_property(eos, 'Cp', phase) - dH_ref_dT) * eos_mol
         return Cn
     
-    def H(self, phase, mol, T, P):
-        """Return enthalpy [J/mol]."""
+    def EOS_H(self, phase, mol, T, P):
+        """Return enthalpy [J/mol] from the EOS root of the given phase."""
         H = self.H_ideal(phase, mol, T, P)
         if phase == 's': return H
         eos, index, eos_index, eos_mol = self.eos_args(
@@ -1027,8 +1158,8 @@ class EOSMixture(Mixture):
         dH_dep = (H_dep - H_ref) * eos_mol
         return H + dH_dep
     
-    def S(self, phase, mol, T, P):
-        """Return entropy [J/mol/K]."""
+    def EOS_S(self, phase, mol, T, P):
+        """Return entropy [J/mol/K] from the EOS root of the given phase."""
         S = self.S_ideal(phase, mol, T, P)
         if phase == 's': return S
         eos, index, eos_index, eos_mol = self.eos_args(
@@ -1126,6 +1257,7 @@ for name in ('PRMIX', 'SRKMIX', 'PR78MIX', 'VDWMIX', 'PRSVMIX',
     mixture_classes.append(cls)
 
 dct['PRMixture'].chemsep_db = 'ChemSep PR'
+dct['PR78Mixture'].chemsep_db = 'ChemSep PR'
 dct['SRKMixture'].chemsep_db = 'ChemSep SRK'
 __all__ = (*__all__, *clsnames, 'mixture_classes')
 del dct, clsnames

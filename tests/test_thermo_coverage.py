@@ -79,10 +79,13 @@ def test_free_energy_functions():
     Water = tmo.Chemical('Water', cache=True)
     eos = Water.eos
     T, P = 350., 2e5
-    for f in (fe.Excess_Liquid_Enthalpy_Ref_Gas, fe.Excess_Liquid_Entropy_Ref_Gas):
-        assert np.isfinite(f(T, P, eos))
-        assert np.isfinite(f(T, P, eos, ref=True))
-        assert f(T, 101325, eos) == 0
+    for f, E in ((fe.Excess_Liquid_Enthalpy_Ref_Gas, 'H'), (fe.Excess_Liquid_Entropy_Ref_Gas, 'S')):
+        correction_ref = fe.get_liquid_pressure_correction(eos, 298.15, 101325, E)
+        # Zero at the reference state
+        assert f(298.15, 101325, eos, correction_ref) == 0
+        # Where the pure liquid exists, the reference departure is the departure minus the excess energy
+        departure = fe.get_excess_energy(eos, T, P, E, 'l')
+        assert_allclose(f(T, P, eos, correction_ref, ref=True), departure - f(T, P, eos, correction_ref), rtol=1e-12)
     for f in (fe.Excess_Gas_Enthalpy_Ref_Gas, fe.Excess_Gas_Enthalpy_Ref_Liquid,
               fe.Excess_Gas_Entropy_Ref_Gas, fe.Excess_Gas_Entropy_Ref_Liquid):
         assert np.isfinite(f(T, P, eos, 0.))

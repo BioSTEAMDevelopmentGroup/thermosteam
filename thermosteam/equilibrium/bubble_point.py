@@ -36,6 +36,34 @@ def solve_y(y_phi, phi, T, P, y_guess):
                         convergenceiter=5,
                         maxiter=BubblePoint.maxiter)
 
+def bubble_point_P_error_phi(P, T, z, Psats, y, phi_l, phi_g, pcf):
+    """
+    Return the bubble point error, 1 - sum(y), of a liquid with composition z
+    at T and P using fugacity coefficients for both phases (phi-phi). The
+    error is negative when P is below the bubble point pressure (superheated).
+    The vapor composition, y, is updated in place.
+    
+    """
+    if P <= 0: raise InfeasibleRegion('negative pressure')
+    if isinstance(pcf, MockPoyintingCorrectionFactors):
+        y_phi = z * phi_l(z, T, P)
+    else:
+        y_phi = z * phi_l(z, T, P) * pcf(T, P, Psats)
+    y[:] = solve_y(y_phi, phi_g, T, P, y)
+    return 1. - y.sum()
+
+def solve_bubble_point_P(f, args, P_guess, Pmin, Pmax, P_tol, maxiter):
+    """Return the bubble point pressure."""
+    try:
+        return flx.aitken_secant(f, P_guess, P_guess-1, P_tol, 1e-9,
+                                 args, checkiter=False, maxiter=maxiter)
+    except RuntimeError:
+        return flx.IQ_interpolation(f, Pmin, Pmax,
+                                    f(Pmin, *args), f(Pmax, *args),
+                                    P_guess, P_tol, 5e-12, args,
+                                    checkiter=False, checkbounds=False, 
+                                    maxiter=maxiter)
+
 
 # %% Bubble point values container
 
@@ -243,14 +271,7 @@ class BubblePoint:
         return 1. - y.sum()
     
     def _P_error_phi(self, P, T, z, Psats, y):
-        if P <= 0: raise InfeasibleRegion('negative pressure')
-        if isinstance(self.pcf, MockPoyintingCorrectionFactors):
-            y_phi = z * self.phi_l(z, T, P)
-        else:
-            pcf = self.pcf(T, P, Psats)
-            y_phi = z * self.phi_l(z, T, P) * pcf
-        y[:] = solve_y(y_phi, self.phi_g, T, P, y)
-        return 1. - y.sum()
+        return bubble_point_P_error_phi(P, T, z, Psats, y, self.phi_l, self.phi_g, self.pcf)
     
     def _P_error_gamma(self, P, T, z_Psat_gamma, Psats, y):
         if P <= 0: raise InfeasibleRegion('negative pressure')
@@ -540,17 +561,9 @@ class BubblePoint:
                 else:
                     f = self._P_error_gamma
                     args = (T, z_Psat_gamma, Psats, y)
-            try:
-                P = flx.aitken_secant(f, P_guess, P_guess-1, self.P_tol, 1e-9,
-                                      args, checkiter=False, maxiter=self.maxiter)
-            except RuntimeError:
-                Pmin = max(self.Pmin_factor * P_guess, self.Pmin)
-                Pmax = min(self.Pmax_factor * P_guess, self.Pmax)
-                P = flx.IQ_interpolation(f, Pmin, Pmax,
-                                         f(Pmin, *args), f(Pmax, *args),
-                                         P_guess, self.P_tol, 5e-12, args,
-                                         checkiter=False, checkbounds=False, 
-                                         maxiter=self.maxiter)
+            Pmin = max(self.Pmin_factor * P_guess, self.Pmin)
+            Pmax = min(self.Pmax_factor * P_guess, self.Pmax)
+            P = solve_bubble_point_P(f, args, P_guess, Pmin, Pmax, self.P_tol, self.maxiter)
             if α is not None:
                 f(P, *args) # Make sure LLE and vapor results correspond to final P
                 α = α * z_total
@@ -568,18 +581,9 @@ class BubblePoint:
                 z_Psat_gamma = z * Psats * self.gamma(z_norm, T, 101325)
                 P_guess, y = self._Py_ideal(z_Psat_gamma)
                 args = (T, Psats, z_norm, dz, y, x, liquid_conversion)
-            try:
-                P = flx.aitken_secant(f, P_guess, P_guess-1, self.P_tol, 1e-9,
-                                      args, checkiter=False, 
-                                      maxiter=self.maxiter)
-            except RuntimeError:
-                Pmin = max(self.Pmin_factor * P_guess, self.Pmin)
-                Pmax = min(self.Pmax_factor * P_guess, self.Pmax)
-                P = flx.IQ_interpolation(f, Pmin, Pmax,
-                                         f(Pmin, *args), f(Pmax, *args),
-                                         P_guess, self.P_tol, 5e-12, args,
-                                         checkiter=False, checkbounds=False,
-                                         maxiter=self.maxiter)
+            Pmin = max(self.Pmin_factor * P_guess, self.Pmin)
+            Pmax = min(self.Pmax_factor * P_guess, self.Pmax)
+            P = solve_bubble_point_P(f, args, P_guess, Pmin, Pmax, self.P_tol, self.maxiter)
             return P, dz, fn.normalize(y), x
     
     def __repr__(self):

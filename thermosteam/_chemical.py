@@ -45,6 +45,7 @@ from .free_energy import (
     ExcessEntropyRefSolid, ExcessEntropyRefLiquid, ExcessEntropyRefGas,
     Excess_Solid_Enthalpy_Ref_Solid,
     Excess_Solid_Entropy_Ref_Solid,
+    get_liquid_pressure_correction,
     Excess_Liquid_Enthalpy_Ref_Liquid,
     Excess_Liquid_Entropy_Ref_Liquid,
     Excess_Gas_Enthalpy_Ref_Gas,
@@ -1917,15 +1918,19 @@ class Chemical:
                     self._H_excess = ExcessEnthalpyRefSolid((), (), (), Tc)
                     self._S_excess = ExcessEntropyRefSolid((), (), (), Tc)
                 elif phase_ref == 'l':
+                    ldata = (eos, get_liquid_pressure_correction(eos, T_ref, P_ref, 'H'))
                     gdata = (eos, H_dep_Tb_Pb_g)
-                    self._H_excess = ExcessEnthalpyRefLiquid((), (), gdata, Tc)
+                    self._H_excess = ExcessEnthalpyRefLiquid((), ldata, gdata, Tc)
+                    ldata = (eos, get_liquid_pressure_correction(eos, T_ref, P_ref, 'S'))
                     gdata = (eos, S_dep_Tb_Pb_g)
-                    self._S_excess = ExcessEntropyRefLiquid((), (), gdata, Tc)
+                    self._S_excess = ExcessEntropyRefLiquid((), ldata, gdata, Tc)
                 elif phase_ref == 'g':
-                    ldata = (eos,)
+                    # The liquid is referenced to the gas by condensation at the
+                    # normal boiling point (at P_ref), where its excess energy is zero
+                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'H'))
                     gdata = (eos, H_dep_ref_g)
                     self._H_excess = ExcessEnthalpyRefGas((), ldata, gdata, Tc)
-                    ldata = (eos,)
+                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'S'))
                     gdata = (eos, S_dep_ref_g)
                     self._S_excess = ExcessEntropyRefGas((), ldata, gdata, Tc)
         else:
