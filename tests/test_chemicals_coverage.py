@@ -112,6 +112,9 @@ def test_chemical_data():
         'Vml_60Fs', 'rhol_STPs', 'rhol_60Fs', 'rhol_STPs_mass', 'rhol_60Fs_mass',
         'molecular_diameters', 'Psat_298s', 'Hvap_298s', 'Hvap_298s_mass',
         'rhos_Tms', 'Parachors',
+        # thermo master cannot extrapolate the single-point (Tm) sublimation
+        # enthalpy to the triple point
+        'Hsub_Tts', 'Hsub_Tts_mass',
     }
     names = [i for i, j in vars(ChemicalData).items()
              if isinstance(j, CachedProperty) and i not in broken]
