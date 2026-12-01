@@ -33,10 +33,7 @@ jobs:
 
     - name: Install Graphviz
       # Optional: graphviz tests are skipped when the `dot` executable is missing.
-      run: |
-        sudo apt-get update && sudo apt-get install -y graphviz
-        # Register the layout plugins (fdp, neato, ...); without this `dot` only knows the `dot` layout
-        sudo dot -c
+      run: sudo apt-get update && sudo apt-get install -y graphviz
 
     - name: Install dependencies
       env:

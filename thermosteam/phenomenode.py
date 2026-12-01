@@ -692,7 +692,7 @@ class BipartitePhenomeGraph:
             method = 'write_' + format
             getattr(self.pydot, method)(file)
         else:
-            img = self.digraph.pipe(format=format)
+            img = pipe_with_layout_fallback(self.digraph, format=format)
             f = open(file, 'wb')
             f.write(img)
             f.close()
