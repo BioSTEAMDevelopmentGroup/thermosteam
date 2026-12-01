@@ -1,8 +1,8 @@
 import pytest
 import os
 
-def pytest_ignore_collect(path):
-    path = str(path)
+def pytest_ignore_collect(collection_path):
+    path = str(collection_path)
     if 'setup' in path:
         return True
 
