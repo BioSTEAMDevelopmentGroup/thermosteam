@@ -264,38 +264,65 @@ class DewPoint:
         return P, x
     
     def _solve_T(self, f, args, T_guess0, T_guess1):
+        T_secant = None
         try:
             T = flx.aitken_secant(f, T_guess0, T_guess1,
                                   self.T_tol, 5e-12, args,
                                   maxiter=self.maxiter,
                                   checkiter=False)
-            if abs(f(T, *args)) > self.residual_tol:
-                raise RuntimeError('secant method did not converge')
+            error = abs(f(T, *args))
+            if error <= self.residual_tol: return T, error
+            T_secant = T
+            error_secant = error
         except (RuntimeError, InfeasibleRegion, FloatingPointError):
-            Tmin = max(self.Tmin_factor * T_guess0, self.Tmin)
-            Tmax = min(self.Tmax_factor * T_guess0, self.Tmax)
+            pass
+        Tmin = max(self.Tmin_factor * T_guess0, self.Tmin)
+        Tmax = min(self.Tmax_factor * T_guess0, self.Tmax)
+        try:
             T = flx.IQ_interpolation(f, Tmin, Tmax,
                                      f(Tmin, *args), f(Tmax, *args),
                                      T_guess0, self.T_tol, 5e-12, args,
                                      checkiter=False, checkbounds=False,
                                      maxiter=self.maxiter)
-        return T, abs(f(T, *args)) # Also makes sure x corresponds to T
+            error = abs(f(T, *args))
+        except (RuntimeError, InfeasibleRegion, FloatingPointError):
+            if T_secant is None: raise
+            error = np.inf
+        # The bracketing solver can return a point far worse than the secant
+        # iterate when the residual is not smooth; never replace it with one.
+        if T_secant is not None and error_secant < error:
+            T = T_secant
+            error = abs(f(T, *args))
+        return T, error # Also makes sure x corresponds to T
 
     def _solve_P(self, f, args, P_guess0, P_guess1):
+        P_secant = None
         try:
             P = flx.aitken_secant(f, P_guess0, P_guess1, self.P_tol, 5e-12, args,
                                   checkiter=False, maxiter=self.maxiter)
-            if abs(f(P, *args)) > self.residual_tol:
-                raise RuntimeError('secant method did not converge')
+            error = abs(f(P, *args))
+            if error <= self.residual_tol: return P, error
+            P_secant = P
+            error_secant = error
         except (RuntimeError, InfeasibleRegion, FloatingPointError):
-            Pmin = max(self.Pmin_factor * P_guess0, self.Pmin)
-            Pmax = min(self.Pmax_factor * P_guess0, self.Pmax)
+            pass
+        Pmin = max(self.Pmin_factor * P_guess0, self.Pmin)
+        Pmax = min(self.Pmax_factor * P_guess0, self.Pmax)
+        try:
             P = flx.IQ_interpolation(f, Pmin, Pmax,
                                      f(Pmin, *args), f(Pmax, *args),
                                      P_guess0, self.P_tol, 5e-12, args,
                                      checkiter=False, checkbounds=False,
                                      maxiter=self.maxiter)
-        return P, abs(f(P, *args)) # Also makes sure x corresponds to P
+            error = abs(f(P, *args))
+        except (RuntimeError, InfeasibleRegion, FloatingPointError):
+            if P_secant is None: raise
+            error = np.inf
+        # See _solve_T: never replace the secant iterate with a worse point.
+        if P_secant is not None and error_secant < error:
+            P = P_secant
+            error = abs(f(P, *args))
+        return P, error # Also makes sure x corresponds to P
 
     def _find_stable_liquid_root(self, f, args, z, x, T, P, solve_T):
         # With liquid-liquid immiscibility, x * gamma(x) = f_vapor has
