@@ -10,6 +10,7 @@
 import numpy as np
 import flexsolve as flx
 from numba import njit
+from scipy.optimize import fsolve
 from .poyinting_correction_factors import MockPoyintingCorrectionFactors
 from .. import functional as fn
 from ..exceptions import InfeasibleRegion
@@ -35,6 +36,17 @@ def g_iter(g, x_g, T, P, f_g, g_args): # g(x = x_g / g)
     x = fn.normalize(x)
     return f_g(x, T, *g_args, P=P)
 
+def x_error(logx, x_g, T, P, f_g, g_args): # y - K * x, divided by K / g
+    logx = np.minimum(logx, 10)
+    x = np.exp(logx)
+    return x_residual(x, x_g, T, P, f_g, g_args)
+
+def x_residual(x, x_g, T, P, f_g, g_args): # Change in x after one iteration
+    x_norm = x.copy()
+    x_norm[x_norm < 1e-32] = 1e-32
+    x_norm /= x_norm.sum()
+    return x_g - x * f_g(x_norm, T, *g_args, P=P)
+
 def solve_x(x_guess, x_g, T, P, f_g, g_args): # x = x_g / g(x)
     mask = x_guess < 1e-32
     x_guess[mask] = 1e-32
@@ -43,12 +55,19 @@ def solve_x(x_guess, x_g, T, P, f_g, g_args): # x = x_g / g(x)
     args = (x_g, T, P, f_g, g_args)
     g = flx.wegstein(
         g_iter, g, 1e-12, args=args, checkiter=False,
-        checkconvergence=False, convergenceiter=5, maxiter=DewPoint.maxiter
+        checkconvergence=False, convergenceiter=3, maxiter=DewPoint.maxiter
     )
     try:
-        return x_g / g
+        x = x_g / g
     except:
-        return x_g / g_iter(g, *args)
+        x = x_g / g_iter(g, *args)
+    residual = np.abs(x_residual(x, *args)).sum()
+    if residual > DewPoint.residual_tol: # Fall back to simultaneous correction
+        logx = np.log(np.maximum(x_guess, 1e-32))
+        x_sc = np.exp(fsolve(x_error, logx, args=args))
+        residual_sc = np.abs(x_residual(x_sc, *args)).sum()
+        if residual_sc < residual: x = x_sc
+    return x
 
 # %% Dew point values container
 
@@ -242,6 +261,25 @@ class DewPoint:
         x[:] = self._solve_x(x_gamma, T, P, x)
         return 1 - x.sum()
     
+    def _fugacity_balance_error(self, T, P, z, x):
+        # Sum of absolute residuals of the fugacity balances (liquid fugacity
+        # with the normalized liquid composition minus vapor fugacity, 
+        # divided by P) and the mass balance (unnormalized liquid composition).
+        x_norm = x.copy()
+        x_norm[x_norm < 1e-32] = 1e-32
+        x_norm /= x_norm.sum()
+        phi_g = self.phi_g(z, T, P)
+        gamma = self.gamma
+        if gamma is None:
+            residuals = x_norm * self.phi_l(x_norm, T, P=P) - z * phi_g
+        else:
+            Psats = np.array([i(T) for i in self.Psats])
+            Psats[Psats < 1e-16] = 1e-16 # Prevent floating point error
+            pcf = self.pcf(T, P, Psats)
+            gammas = gamma.f(x_norm, T, *gamma.args, P=P)
+            residuals = x_norm * gammas * Psats * pcf / P - z * phi_g
+        return np.abs(residuals).sum() + abs(1 - x.sum())
+    
     def _Tx_ideal(self, zP):
         f = self._T_error_ideal
         Tmin = self.Tmin + 10.
@@ -277,7 +315,10 @@ class DewPoint:
                                      T_guess0, self.T_tol, 5e-12, args,
                                      checkiter=False, checkbounds=False,
                                      maxiter=self.maxiter)
-        return T, abs(f(T, *args)) # Also makes sure x corresponds to T
+        f(T, *args) # Make sure x corresponds to T
+        P, z, *_, x = args
+        error = self._fugacity_balance_error(T, P, z, x)
+        return T, error
 
     def _solve_P(self, f, args, P_guess0, P_guess1):
         try:
@@ -291,7 +332,9 @@ class DewPoint:
                                      P_guess0, self.P_tol, 5e-12, args,
                                      checkiter=False, checkbounds=False,
                                      maxiter=self.maxiter)
-        return P, abs(f(P, *args)) # Also makes sure x corresponds to P
+        f(P, *args) # Make sure x corresponds to P
+        T, z, *_, x = args
+        return P, self._fugacity_balance_error(T, P, z, x)
 
     def _find_stable_liquid_root(self, f, args, z, x, T, P, solve_T):
         # With liquid-liquid immiscibility, x * gamma(x) = f_vapor has
