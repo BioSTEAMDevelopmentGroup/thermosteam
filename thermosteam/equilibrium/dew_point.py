@@ -47,27 +47,43 @@ def x_residual(x, x_g, T, P, f_g, g_args): # Change in x after one iteration
     x_norm /= x_norm.sum()
     return x_g - x * f_g(x_norm, T, *g_args, P=P)
 
-def solve_x(x_guess, x_g, T, P, f_g, g_args): # x = x_g / g(x)
-    mask = x_guess < 1e-32
-    x_guess[mask] = 1e-32
+def _wegstein_x(x_guess, args): # Successive substitution (accelerated)
+    x_g, T, P, f_g, g_args = args
+    x_guess = x_guess.copy()
+    x_guess[x_guess < 1e-32] = 1e-32
     x_guess = fn.normalize(x_guess)
     g = f_g(x_guess, T, *g_args, P=P)
-    args = (x_g, T, P, f_g, g_args)
     g = flx.wegstein(
         g_iter, g, 1e-12, args=args, checkiter=False,
         checkconvergence=False, convergenceiter=3, maxiter=DewPoint.maxiter
     )
     try:
-        x = x_g / g
+        return x_g / g
     except:
-        x = x_g / g_iter(g, *args)
-    residual = np.abs(x_residual(x, *args)).sum()
-    if residual > DewPoint.residual_tol: # Fall back to simultaneous correction
-        logx = np.log(np.maximum(x_guess, 1e-32))
-        x_sc = np.exp(fsolve(x_error, logx, args=args))
-        residual_sc = np.abs(x_residual(x_sc, *args)).sum()
-        if residual_sc < residual: x = x_sc
-    return x
+        return x_g / g_iter(g, *args)
+
+def _simultaneous_x(x_guess, args): # Simultaneous correction in log(x)
+    logx = np.log(np.maximum(x_guess, 1e-32))
+    return np.exp(fsolve(x_error, logx, args=args))
+
+def solve_x(x_guess, x_g, T, P, f_g, g_args): # x = x_g / g(x)
+    # Multiple starting points may be needed to find the true solution
+    args = (x_g, T, P, f_g, g_args)
+    tol = DewPoint.residual_tol
+    N = x_guess.size
+    guesses = (x_guess, 1. - x_guess, *(1e-3 + (1. - 1e-3 * N) * np.eye(N)))
+    best_residual = np.inf
+    for guess in guesses:
+        x = _wegstein_x(guess, args)
+        residual = np.abs(x_residual(x, *args)).sum()
+        if residual > tol:
+            x = _simultaneous_x(guess, args)
+            residual = np.abs(x_residual(x, *args)).sum()
+        if residual <= tol: return x
+        if residual < best_residual:
+            best_residual = residual
+            best_x = x
+    return best_x
 
 # %% Dew point values container
 
@@ -261,7 +277,7 @@ class DewPoint:
         x[:] = self._solve_x(x_gamma, T, P, x)
         return 1 - x.sum()
     
-    def _fugacity_balance_error(self, T, P, z, x):
+    def _residual(self, T, P, z, x):
         # Sum of absolute residuals of the fugacity balances (liquid fugacity
         # with the normalized liquid composition minus vapor fugacity, 
         # divided by P) and the mass balance (unnormalized liquid composition).
@@ -317,7 +333,7 @@ class DewPoint:
                                      maxiter=self.maxiter)
         f(T, *args) # Make sure x corresponds to T
         P, z, *_, x = args
-        error = self._fugacity_balance_error(T, P, z, x)
+        error = self._residual(T, P, z, x)
         return T, error
 
     def _solve_P(self, f, args, P_guess0, P_guess1):
@@ -334,7 +350,7 @@ class DewPoint:
                                      maxiter=self.maxiter)
         f(P, *args) # Make sure x corresponds to P
         T, z, *_, x = args
-        return P, self._fugacity_balance_error(T, P, z, x)
+        return P, self._residual(T, P, z, x)
 
     def _find_stable_liquid_root(self, f, args, z, x, T, P, solve_T):
         # With liquid-liquid immiscibility, x * gamma(x) = f_vapor has
