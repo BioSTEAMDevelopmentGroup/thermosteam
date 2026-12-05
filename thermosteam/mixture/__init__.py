@@ -1007,18 +1007,22 @@ class EOSMixture(Mixture):
         eos, index, eos_index, eos_mol = self.eos_args(
             phase, mol, T, P
         )
-        dH_dep_dzs = np.zeros(len(self.chemicals))
         if phase == 'l':
-            # Beyond the limit of the liquid branch, the derivative at the limit
-            # is used (the change in the extension's heat capacity is neglected)
+            # Beyond the limit of the liquid branch, the composition derivative
+            # at the limit is used (that of the extension's heat capacity is neglected)
             eos_a = self.liquid_extension_anchor(eos)
-            dH_dep_dzs[index] = eos_a.dH_dep_dzs(eos_a.Z_l if hasattr(eos_a, 'V_l') else eos_a.Z_g)
+            H_dep = liquid_extension_departure(eos, eos_a, 'H')
+            dH_dep_dzs = np.array(eos_a.dH_dep_dzs(eos_a.Z_l if hasattr(eos_a, 'V_l') else eos_a.Z_g))
         else:
-            dH_dep_dzs[index] = eos.dH_dep_dzs(eos.Z_g)
+            H_dep = get_departure_property(eos, 'H', phase)
+            dH_dep_dzs = np.array(eos.dH_dep_dzs(eos.Z_g))
+        # Partial molar departure enthalpies, d(n H_dep)/dn_i, from the mole fraction derivatives
+        dnH_dep_dns = np.zeros(len(self.chemicals))
+        dnH_dep_dns[index] = H_dep + dH_dep_dzs - np.dot(eos.zs, dH_dep_dzs)
         H_excess = self.H_excess[phase]
         for i, j in zip(index, eos_index):
-            dH_dep_dzs[i] -= H_excess[j](T, P, ref=True)
-        return dH_dep_dzs
+            dnH_dep_dns[i] -= H_excess[j](T, P, ref=True)
+        return dnH_dep_dns
 
     def liquid_extension_anchor(self, eos):
         """
