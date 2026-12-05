@@ -9,81 +9,15 @@
 """
 import numpy as np
 import flexsolve as flx
-from numba import njit
-from scipy.optimize import fsolve
-from .poyinting_correction_factors import MockPoyintingCorrectionFactors
 from .. import functional as fn
 from ..exceptions import InfeasibleRegion
 from .._settings import settings
 from .domain import vle_domain
 from .activity_coefficients import EOSActivityCoefficients
 from .lle import LLE, solve_lle_phases
+from .composition import solve_equilibrium_composition
 
 __all__ = ('DewPoint',)
-
-# %% Solvers
-
-# @njit(cache=True)
-def g_iter(g, x_g, T, P, f_g, g_args): # g(x = x_g / g)
-    try:
-        x = x_g / g
-    except FloatingPointError:
-        g[g < 1e-32] = 1e-32
-        x = x_g / g
-    # Add back trace amounts for activity coefficients at infinite dilution
-    mask = x < 1e-32
-    x[mask] = 1e-32
-    x = fn.normalize(x)
-    return f_g(x, T, *g_args, P=P)
-
-def x_error(logx, x_g, T, P, f_g, g_args): # y - K * x, divided by K / g
-    logx = np.minimum(logx, 10)
-    x = np.exp(logx)
-    return x_residual(x, x_g, T, P, f_g, g_args)
-
-def x_residual(x, x_g, T, P, f_g, g_args): # Change in x after one iteration
-    x_norm = x.copy()
-    x_norm[x_norm < 1e-32] = 1e-32
-    x_norm /= x_norm.sum()
-    return x_g - x * f_g(x_norm, T, *g_args, P=P)
-
-def _wegstein_x(x_guess, args): # Successive substitution (accelerated)
-    x_g, T, P, f_g, g_args = args
-    x_guess = x_guess.copy()
-    x_guess[x_guess < 1e-32] = 1e-32
-    x_guess = fn.normalize(x_guess)
-    g = f_g(x_guess, T, *g_args, P=P)
-    g = flx.wegstein(
-        g_iter, g, 1e-12, args=args, checkiter=False,
-        checkconvergence=False, convergenceiter=3, maxiter=DewPoint.maxiter
-    )
-    try:
-        return x_g / g
-    except:
-        return x_g / g_iter(g, *args)
-
-def _simultaneous_x(x_guess, args): # Simultaneous correction in log(x)
-    logx = np.log(np.maximum(x_guess, 1e-32))
-    return np.exp(fsolve(x_error, logx, args=args))
-
-def solve_x(x_guess, x_g, T, P, f_g, g_args): # x = x_g / g(x)
-    # Multiple starting points may be needed to find the true solution
-    args = (x_g, T, P, f_g, g_args)
-    tol = DewPoint.residual_tol
-    N = x_guess.size
-    guesses = (x_guess, 1. - x_guess, *(1e-3 + (1. - 1e-3 * N) * np.eye(N)))
-    best_residual = np.inf
-    for guess in guesses:
-        x = _wegstein_x(guess, args)
-        residual = np.abs(x_residual(x, *args)).sum()
-        if residual > tol:
-            x = _simultaneous_x(guess, args)
-            residual = np.abs(x_residual(x, *args)).sum()
-        if residual <= tol: return x
-        if residual < best_residual:
-            best_residual = residual
-            best_x = x
-    return best_x
 
 # %% Dew point values container
 
@@ -210,20 +144,13 @@ class DewPoint:
     def _solve_x(self, x_g, T, P, x):
         gamma = self.gamma
         if gamma is None:
-            return solve_x(x, x_g, T, P, self.phi_l, ())
+            return solve_equilibrium_composition(x, x_g, T, P, self.phi_l, ())
         else:
-            return solve_x(x, x_g, T, P, gamma.f, gamma.args)
+            return solve_equilibrium_composition(x, x_g, T, P, gamma.f, gamma.args)
     
     def _T_error_phi(self, T, P, z, x):
         if T <= 0: raise InfeasibleRegion('negative temperature')
-        phi_g = self.phi_g(z, T, P)
-        if isinstance(self.pcf, MockPoyintingCorrectionFactors):
-            Psats = np.array([i(T) for i in self.Psats])
-            Psats[Psats < 1e-16] = 1e-16 # Prevent floating point error
-            pcf = self.pcf(T, P, Psats)
-            x_phi = phi_g * z / pcf
-        else:
-            x_phi = phi_g * z
+        x_phi = self.phi_g(z, T, P) * z
         x[:] = self._solve_x(x_phi, T, P, x)
         return 1 - x.sum()
     
@@ -256,9 +183,9 @@ class DewPoint:
         x[:] = zP / Psats
         return 1 - x.sum()
     
-    def _P_error_phi(self, P, T, z, Psats, x):
+    def _P_error_phi(self, P, T, z, x):
         if P <= 0: raise InfeasibleRegion('negative pressure')
-        x_phi = z * self.phi_g(z, T, P) / self.pcf(T, P, Psats)
+        x_phi = z * self.phi_g(z, T, P)
         x[:] = self._solve_x(x_phi, T, P, x)
         return 1 - x.sum()
     
@@ -555,7 +482,7 @@ class DewPoint:
                 P_guess0, x, P_guess1 = guess
             if self.gamma is None:
                 f = self._P_error_phi
-                args = (T, z_norm, Psats, x)
+                args = (T, z_norm, x)
             else:
                 args = (T, z_norm, z_over_Psats, Psats, x)
                 f = self._P_error_gamma

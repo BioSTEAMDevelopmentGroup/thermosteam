@@ -19,7 +19,6 @@ from .equilibrium import Equilibrium
 from .dew_point import DewPoint, DewPointValues
 from .bubble_point import BubblePoint, BubblePointValues
 from .fugacity_coefficients import IdealFugacityCoefficients
-from .poyinting_correction_factors import MockPoyintingCorrectionFactors
 from . import activity_coefficients as ac
 from .. import functional as fn
 from ..utils import Cache
@@ -1376,12 +1375,7 @@ class VLE(Equilibrium, phases='lg'):
                              gas_conversion, liquid_conversion,
                              single_loop=False):
         if self._gamma is None:
-            if isinstance(self._pcf, MockPoyintingCorrectionFactors):
-                factor = 1
-            else:
-                Psats = np.array([i(T) for i in
-                                  self._bubble_point.Psats])
-                factor = self._pcf(T, P, Psats)
+            factor = 1 # Poyinting correction factors only apply to activity coefficient models
         else:
             Psats = np.array([i(T) for i in
                               self._bubble_point.Psats])

@@ -31,7 +31,7 @@
 #     update_module(chemicals, numba)
 # use_numba_chemicals()
 # del use_numba_chemicals
-__version__ = "0.55.7"
+__version__ = "0.55.8"
 
 from . import thermo
 del thermo

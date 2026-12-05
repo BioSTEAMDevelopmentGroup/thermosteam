@@ -40,8 +40,8 @@ def phase_fraction(zs, Ks, guess=None, za=0., zb=0.):
     if za or zb or N > 2:
         phase_fraction = solve_phase_fraction_Rashford_Rice(zs, Ks, guess, za, zb)
     else:
-        if Ks.max() <= (1.0 + 1e-9): return 1
-        if Ks.min() >= (1.0 - 1e-9): return 0
+        if (Ks <= (1.0 + 1e-9)).all(): return 0
+        if (Ks >= (1.0 - 1e-9)).all(): return 1
         if N == 2:
             phase_fraction = compute_phase_fraction_2N(zs, Ks)
         else:

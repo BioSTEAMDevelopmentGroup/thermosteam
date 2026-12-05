@@ -15,6 +15,7 @@ import thermosteam as tmo
 from thermosteam import equilibrium as eq
 from thermo import unifac as tu
 from numpy.testing import assert_allclose
+from thermosteam.base import SparseVector
 
 # %% Utilities
 
@@ -71,13 +72,13 @@ def test_gibbs_excess_mixture_excess_properties():
             ref = thermo_unifac(chemicals, x, T, group_name, subgroups, interactions, version)
             mixture = tmo.GibbsExcessMixture.from_chemicals(chemicals, Gamma)
             msg = f"{Gamma.__name__}: {IDs}"
-            assert_allclose(mixture.GE(x, T, P), ref.GE(), rtol=1e-12, err_msg=msg)
-            assert_allclose(mixture.HE(x, T, P), ref.HE(), rtol=1e-12, err_msg=msg)
-            assert_allclose(mixture.SE(x, T, P), ref.SE(), rtol=1e-12, err_msg=msg)
+            assert_allclose(mixture._GE(SparseVector(x), T, P), ref.GE(), rtol=1e-12, err_msg=msg)
+            assert_allclose(mixture._HE(SparseVector(x), T, P), ref.HE(), rtol=1e-12, err_msg=msg)
+            assert_allclose(mixture._SE(SparseVector(x), T, P), ref.SE(), rtol=1e-12, err_msg=msg)
             assert_allclose(mixture.CnE(x, T, P), ref.CpE(), rtol=1e-12, err_msg=msg)
             # Excess properties are extensive
             mol = 10. * np.array(x)
-            assert_allclose(mixture.HE(mol, T, P), 10. * ref.HE(), rtol=1e-12, err_msg=msg)
+            assert_allclose(mixture._HE(SparseVector(mol), T, P), 10. * ref.HE(), rtol=1e-12, err_msg=msg)
 
 def test_gibbs_excess_mixture_excess_property_consistency():
     # g^E = h^E - T s^E and c_p^E = d h^E / dT
@@ -87,16 +88,16 @@ def test_gibbs_excess_mixture_excess_property_consistency():
         chemicals, mixture, mol = water_ethanol_acetone_mixture(Gamma)
         msg = Gamma.__name__
         assert_allclose(
-            mixture.GE(mol, T, P),
-            mixture.HE(mol, T, P) - T * mixture.SE(mol, T, P),
+            mixture._GE(SparseVector(mol), T, P),
+            mixture._HE(SparseVector(mol), T, P) - T * mixture._SE(SparseVector(mol), T, P),
             rtol=1e-12, err_msg=msg,
         )
-        HE = lambda T: mixture.HE(mol, T, P)
+        HE = lambda T: mixture._HE(SparseVector(mol), T, P)
         assert_allclose(mixture.CnE(mol, T, P), central_difference(HE, T, 1e-3), rtol=1e-6, err_msg=msg)
         # Excess enthalpy is consistent with the temperature derivative of
         # the excess Gibbs free energy (Gibbs-Helmholtz): h^E = -T^2 d(g^E/T)/dT
-        GE_T = lambda T: mixture.GE(mol, T, P) / T
-        assert_allclose(mixture.HE(mol, T, P), -T * T * central_difference(GE_T, T, 1e-3), rtol=1e-6, err_msg=msg)
+        GE_T = lambda T: mixture._GE(SparseVector(mol), T, P) / T
+        assert_allclose(mixture._HE(SparseVector(mol), T, P), -T * T * central_difference(GE_T, T, 1e-3), rtol=1e-6, err_msg=msg)
 
 def test_gibbs_excess_mixture_partial_molar_excess_enthalpies():
     T = 320.
@@ -110,10 +111,10 @@ def test_gibbs_excess_mixture_partial_molar_excess_enthalpies():
         for i in range(3):
             dmol = np.zeros(4)
             dmol[i] = 1e-4
-            HE = lambda m: mixture.HE(mol + m * dmol / 1e-4, T, P)
+            HE = lambda m: mixture._HE(SparseVector(mol + m * dmol / 1e-4), T, P)
             assert_allclose(h[i], central_difference(HE, 0., 1e-4), rtol=1e-6, err_msg=msg)
         # Euler's theorem: h^E = sum_i(x_i * h_i^E)
-        assert_allclose((mol * h).sum(), mixture.HE(mol, T, P), rtol=1e-10, err_msg=msg)
+        assert_allclose((mol * h).sum(), mixture._HE(SparseVector(mol), T, P), rtol=1e-10, err_msg=msg)
         # Absent chemicals and non-liquid phases have no excess enthalpy
         assert h[3] == 0., msg
         assert (mixture.dh_dep_dzs('g', mol, T, P) == 0.).all(), msg
@@ -129,8 +130,8 @@ def test_gibbs_excess_mixture_properties():
         msg = Gamma.__name__
         # Liquid enthalpy, entropy, and heat capacity include excess properties
         for phase in ('l', 'L'):
-            assert_allclose(mixture.H(phase, mol, T, P), ideal.H(phase, mol, T, P) + mixture.HE(mol, T, P), rtol=1e-12, err_msg=msg)
-            assert_allclose(mixture.S(phase, mol, T, P), ideal.S(phase, mol, T, P) + mixture.SE(mol, T, P), rtol=1e-12, err_msg=msg)
+            assert_allclose(mixture.H(phase, mol, T, P), ideal.H(phase, mol, T, P) + mixture._HE(SparseVector(mol), T, P), rtol=1e-12, err_msg=msg)
+            assert_allclose(mixture.S(phase, mol, T, P), ideal.S(phase, mol, T, P) + mixture._SE(SparseVector(mol), T, P), rtol=1e-12, err_msg=msg)
             assert_allclose(mixture.Cn(phase, mol, T, P), ideal.Cn(phase, mol, T, P) + mixture.CnE(mol, T, P), rtol=1e-12, err_msg=msg)
         # Other phases and properties are ideal
         assert mixture.H('g', mol, T, P) == ideal.H('g', mol, T, P), msg
@@ -148,9 +149,9 @@ def test_gibbs_excess_mixture_pure_components():
     for Gamma in get_activity_models():
         chemicals, mixture, mol = water_ethanol_acetone_mixture(Gamma)
         pure = np.array([0., 5., 0., 0.])
-        assert mixture.GE(pure, T, P) == 0.
-        assert mixture.HE(pure, T, P) == 0.
-        assert mixture.SE(pure, T, P) == 0.
+        assert mixture._GE(SparseVector(pure), T, P) == 0.
+        assert mixture._HE(SparseVector(pure), T, P) == 0.
+        assert mixture._SE(SparseVector(pure), T, P) == 0.
         assert mixture.CnE(pure, T, P) == 0.
 
 def test_gibbs_excess_mixture_sparse_flows():
@@ -158,10 +159,11 @@ def test_gibbs_excess_mixture_sparse_flows():
     T = 320.
     P = 101325.
     chemicals, mixture, mol = water_ethanol_acetone_mixture(eq.ModifiedUNIFACActivityCoefficients)
-    sparse = tmo.base.SparseVector(mol)
-    for name in ('GE', 'HE', 'SE', 'CnE'):
-        assert_allclose(getattr(mixture, name)(sparse, T, P), getattr(mixture, name)(mol, T, P), rtol=1e-14)
-    assert_allclose(mixture.H('l', sparse, T, P), mixture.H('l', mol, T, P), rtol=1e-14)
+    sparse = SparseVector(mol)
+    assert_allclose(mixture.CnE(sparse, T, P), mixture.CnE(mol, T, P), rtol=1e-14)
+    assert_allclose(mixture.dh_dep_dzs('l', sparse, T, P), mixture.dh_dep_dzs('l', mol, T, P), rtol=1e-14)
+    for name in ('H', 'S', 'Cn'):
+        assert_allclose(getattr(mixture, name)('l', sparse, T, P), getattr(mixture, name)('l', mol, T, P), rtol=1e-14)
 
 def test_gibbs_excess_mixture_in_streams():
     chemicals = tmo.Chemicals(['Water', 'Ethanol'], cache=True)
@@ -174,7 +176,7 @@ def test_gibbs_excess_mixture_in_streams():
     ethanol = tmo.Stream(None, Ethanol=50, T=298.15)
     mixed = tmo.Stream(None)
     mixed.mix_from([water, ethanol])
-    assert mixture.HE(mixed.mol, 298.15, 101325.) < 0.
+    assert mixture._HE(SparseVector(mixed.mol), 298.15, 101325.) < 0.
     assert mixed.T > 298.15
     assert_allclose(mixed.H, water.H + ethanol.H, atol=1e-6) # Pure streams are at the reference state (H ~ 0)
     # Temperature from enthalpy

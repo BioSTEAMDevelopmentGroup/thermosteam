@@ -12,7 +12,7 @@ import thermosteam as tmo
 from . import equilibrium as eq
 from ._chemical import Chemical
 from ._chemicals import Chemicals
-from .mixture import Mixture, IdealMixture, GibbsExcessMixture, EOSMixture, PR78Mixture, SRKMixture
+from .mixture import Mixture, IdealMixture, GibbsExcessMixture, PR78Mixture, SRKMixture
 from .utils import read_only, cucumber
 
 __all__ = (
@@ -225,9 +225,6 @@ class Thermo:
         if not issubtype(PCF, eq.PoyintingCorrectionFactors): # pragma: no cover
             raise ValueError(f"PCF must be a '{eq.PoyintingCorrectionFactors.__name__}' subclass")
         
-        if isinstance(mixture, EOSMixture): # Same fugacity model for energies and VLE
-            mixture.Phi = Phi
-            mixture.PCF = PCF
         setattr = object.__setattr__
         setattr(self, 'chemicals', chemicals)
         setattr(self, 'mixture', mixture)
@@ -271,9 +268,6 @@ class Thermo:
             mixture = self.mixture.from_chemicals(chemicals, self.mixture.Gamma)
         else:
             mixture = self.mixture.from_chemicals(chemicals)
-        if isinstance(mixture, EOSMixture): # Same fugacity model for energies and VLE
-            mixture.Phi = self.Phi
-            mixture.PCF = self.PCF
         cls = self.__class__
         new = cls.__new__(cls)
         setattr = object.__setattr__

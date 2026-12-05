@@ -38,19 +38,31 @@ def integral_T_dS(S, T1, T2, kinks=()):
     """Return reversible heat, int(T dS) = [T S] - int(S dT), along an isobar from T1 to T2."""
     return T2 * S(T2) - T1 * S(T1) - integral(S, T1, T2, kinks)
 
-def liquid_reference_kinks(chemicals, P):
+def liquid_reference_kinks(chemicals):
     """
-    Return temperatures where pure liquid energies have kinks: the normal
-    boiling point and critical temperature (where the reference liquid
-    switches), the saturation temperature at P, and the start of the
-    near-critical extension volume blend.
-    
+    Return temperatures where liquid energies have kinks because the
+    reference liquid switches: the normal boiling point (where the reference
+    pressure starts following the saturation pressure) and the critical
+    temperature (where the reference liquid stays at the critical point).
+
     """
     kinks = []
     for chemical in chemicals:
         eos = chemical.eos
-        kinks.extend([eos.Tsat(101325.), 0.9 * eos.Tc, eos.Tc])
-        if P < eos.Pc: kinks.append(eos.Tsat(P))
+        kinks.extend([eos.Tsat(101325.), eos.Tc])
+    return kinks
+
+def pure_liquid_kinks(chemical, P):
+    """
+    Return temperatures where the energies of a pure liquid at P have kinks:
+    where the reference liquid switches and, below the critical temperature,
+    where the liquid extension starts (the heat capacity becomes constant).
+
+    """
+    kinks = liquid_reference_kinks([chemical])
+    eos = chemical.eos.to(chemical.eos.Tc, P)
+    margin = tmo.free_energy.liquid_extension_margin(eos)
+    if margin <= 0: kinks.append(tmo.free_energy.liquid_extension_anchor_pure_component(eos, margin).T)
     return kinks
 
 def assert_cycle(H, S, V, T1, T2, P1, P2, rtol, kinks):
@@ -100,7 +112,7 @@ def test_pure_liquid_cycles():
         ]:
         chemical, H, S, V = pure_liquid(ID)
         assert P1 > chemical.Psat(T2)
-        kinks = lambda P: liquid_reference_kinks([chemical], P)
+        kinks = lambda P: pure_liquid_kinks(chemical, P)
         assert_cycle(H, S, V, T1, T2, P1, P2, rtol=1e-4, kinks=kinks)
 
 def test_pure_liquid_isobars():
@@ -120,7 +132,7 @@ def test_pure_liquid_isobars():
         ]:
         chemical, H, S, V = pure_liquid(ID)
         dH = H(T2, P) - H(T1, P)
-        Q = integral_T_dS(lambda T: S(T, P), T1, T2, liquid_reference_kinks([chemical], P))
+        Q = integral_T_dS(lambda T: S(T, P), T1, T2, pure_liquid_kinks(chemical, P))
         assert_allclose(dH, Q, rtol=1e-4, err_msg=f'{ID} {T1}-{T2} K {P} Pa')
 
 # TODO: Fails near the critical temperature (1.4 J/mol enthalpy jump for pentane at Tc and 0.7 Pc)
@@ -152,11 +164,20 @@ def test_pure_reference_state():
         S = chemical.S(phase, T_ref, P_ref) + chemical.S_excess(phase, T_ref, P_ref)
         assert_allclose(H, chemical.H_ref, atol=1e-9)
         assert_allclose(S, chemical.S0, atol=1e-12)
-        # The liquid is anchored at the reference state, or for a gas reference 
+        # The liquid is anchored at the reference state, or for a gas reference
         # phase, by condensation at the normal boiling point
-        T_liquid = T_ref if phase == 'l' else chemical.Tb
-        assert chemical.H_excess('l', T_liquid, P_ref) == 0
-        assert chemical.S_excess('l', T_liquid, P_ref) == 0
+        if phase == 'l':
+            assert chemical.H_excess('l', T_ref, P_ref) == 0
+            assert chemical.S_excess('l', T_ref, P_ref) == 0
+        else:
+            Tb = chemical.Tb
+            Hvap = chemical.Hvap(Tb)
+            dH = (chemical.H('g', Tb, P_ref) + chemical.H_excess('g', Tb, P_ref)
+                  - chemical.H('l', Tb, P_ref) - chemical.H_excess('l', Tb, P_ref))
+            dS = (chemical.S('g', Tb, P_ref) + chemical.S_excess('g', Tb, P_ref)
+                  - chemical.S('l', Tb, P_ref) - chemical.S_excess('l', Tb, P_ref))
+            assert_allclose(dH, Hvap, atol=1e-6)
+            assert_allclose(dS, Hvap / Tb, atol=1e-9)
 
 # %% Mixtures
 
@@ -185,7 +206,7 @@ def test_EOS_mixture_cycles():
             for P in (P1, P2): 
                 eos, index, eos_index, eos_mol = mixture.eos_args(phase, mol, T, P)
                 assert hasattr(eos, f'Z_{phase}')
-        kinks = lambda P: liquid_reference_kinks(thermo.chemicals, P)
+        kinks = lambda P: liquid_reference_kinks(thermo.chemicals)
         assert_cycle(H, S, V, T1, T2, P1, P2, rtol=1e-4, kinks=kinks)
 
 def assert_heat_capacity(mixture, phase, mol, T, P):
@@ -221,35 +242,30 @@ def test_activity_coefficient_mixture_isobar():
     Q = integral_T_dS(lambda T: mixture.S('l', mol, T, P), T1, T2)
     assert_allclose(dH, Q, rtol=1e-4)
 
-def test_superheated_mixture_liquid():
-    # Below its bubble pressure, the liquid Gibbs energy is extended linearly in
-    # pressure from the bubble point: isobars through the bubble point are
-    # consistent (dH = T dS = Cn dT), enthalpy and entropy are continuous at the
-    # bubble pressure, and isothermal changes below it follow dG = V_bub dP
+def test_extended_mixture_liquid():
+    # Beyond the limit of the liquid branch (approaching its spinodal or the 
+    # critical point), the liquid departure is extended in temperature with 
+    # constant heat capacity: isobars through the limit are consistent 
+    # (dH = T dS = Cn dT), enthalpy and heat capacity are continuous at the 
+    # limit, and the heat capacity remains positive
     thermo = tmo.Thermo(['Propane', 'Butane', 'Pentane'], pkg='PR', cache=True)
     mixture = thermo.mixture
     mol = np.array([0.3, 0.4, 0.3])
     H = lambda T, P: mixture.H('l', mol, T, P)
     S = lambda T, P: mixture.S('l', mol, T, P)
-    bubble_point = tmo.equilibrium.BubblePoint(thermo=thermo)
-    for T1, T2, P in [(320., 365., 10e5), (300., 340., 5e5)]: # Below the critical temperature of propane
-        T_bub = bubble_point(mol, P=P).T
-        assert T1 < T_bub < T2 # Subcooled at T1 and superheated at T2
-        # Heat capacity jumps at the bubble temperature (the extension is incompressible)
-        kinks = [T_bub, *liquid_reference_kinks(thermo.chemicals, P)]
+    for P in (101325., 10e5, 50e5): # Below and above the mechanical critical pressure
+        eos = mixture.eos_args('l', mol, 600., P)[0]
+        T_a = mixture.liquid_extension_anchor(eos).T
+        T1, T2 = T_a - 30, T_a + 60
+        kinks = [T_a, *liquid_reference_kinks(thermo.chemicals)]
         dH = H(T2, P) - H(T1, P)
         assert_allclose(dH, integral_T_dS(lambda T: S(T, P), T1, T2, kinks), rtol=1e-4)
-        for T in (T1, T_bub + 1, T2): assert_heat_capacity(mixture, 'l', mol, T, P)
-    T = 360.
-    eos, index, eos_index, eos_mol = mixture.eos_args('l', mol, T, 101325.)
-    P_bub, y = mixture.liquid_bubble_point(mol, eos, index, eos_index, T, 101325.)
-    eps = 1e-7
-    assert_allclose(H(T, P_bub * (1 + eps)), H(T, P_bub * (1 - eps)), atol=1e-2)
-    assert_allclose(S(T, P_bub * (1 + eps)), S(T, P_bub * (1 - eps)), atol=1e-4)
-    P1, P2 = 0.5 * P_bub, 0.9 * P_bub
-    V_bub, dV_dT, dP_dT, dV_dP = mixture.bubble_curve_derivatives(mol, index, T, P_bub, y)
-    dG = (H(T, P2) - T * S(T, P2)) - (H(T, P1) - T * S(T, P1))
-    assert_allclose(dG, V_bub * (P2 - P1), rtol=1e-6)
+        eps = 1e-6
+        assert_allclose(H(T_a + eps, P), H(T_a - eps, P), atol=1e-2)
+        assert_allclose(mixture.Cn('l', mol, T_a + eps, P), mixture.Cn('l', mol, T_a - eps, P), rtol=1e-4)
+        for T in (T1, T_a + 1, T2): 
+            assert mixture.Cn('l', mol, T, P) > 0
+            assert_heat_capacity(mixture, 'l', mol, T, P)
 
 def test_mixture_pure_component_limit():
     # A mixture of a single component gives the pure chemical enthalpy and
@@ -273,5 +289,5 @@ if __name__ == '__main__':
     test_EOS_mixture_cycles()
     test_mixture_heat_capacity_and_energy_balance()
     test_activity_coefficient_mixture_isobar()
-    test_superheated_mixture_liquid()
+    test_extended_mixture_liquid()
     test_mixture_pure_component_limit()

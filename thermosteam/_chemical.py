@@ -1926,11 +1926,12 @@ class Chemical:
                     self._S_excess = ExcessEntropyRefLiquid((), ldata, gdata, Tc)
                 elif phase_ref == 'g':
                     # The liquid is referenced to the gas by condensation at the
-                    # normal boiling point (at P_ref), where its excess energy is zero
-                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'H'))
+                    # normal boiling point (at P_ref), where its excess energy is
+                    # the gas departure from the reference state to the boiling point
+                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'H') - (H_dep_Tb_Pb_g - H_dep_ref_g))
                     gdata = (eos, H_dep_ref_g)
                     self._H_excess = ExcessEnthalpyRefGas((), ldata, gdata, Tc)
-                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'S'))
+                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'S') - (S_dep_Tb_Pb_g - S_dep_ref_g))
                     gdata = (eos, S_dep_ref_g)
                     self._S_excess = ExcessEntropyRefGas((), ldata, gdata, Tc)
         else:

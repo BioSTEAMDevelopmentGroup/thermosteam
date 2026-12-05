@@ -77,7 +77,7 @@ class GCEOSFugacityCoefficients(FugacityCoefficients):
     chemicals : Iterable[:class:`~thermosteam.Chemical`]
     
     """
-    __slots__ = ('_chemicals', '_eos', '_phase')
+    __slots__ = ('_chemicals', '_N_chemicals', '_eos', '_phase')
     EOS = None # type[GCEOSMIX] Subclasses must implement this attribute.
     cache = None # [dict] Subclasses must implement this attribute.
     chemsep_db = None # Optional[str] Name of chemsep data base for interaction parameters.
@@ -94,6 +94,7 @@ class GCEOSFugacityCoefficients(FugacityCoefficients):
             self = super().__new__(cls)
             self._chemicals = chemicals
             self._phase = phase
+            self._N_chemicals = len(chemicals)
             cache[key] = self
             return self
     
@@ -149,7 +150,7 @@ class GCEOSFugacityCoefficients(FugacityCoefficients):
             Z = eos.Z_g if self._phase == 'g' else eos.Z_l
             return np.exp(eos.fugacity_coefficients(Z))
         except:
-            return 1.
+            return np.ones(self._N_chemicals)
     f = __call__
     args = ()
 

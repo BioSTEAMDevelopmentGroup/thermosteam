@@ -9,11 +9,11 @@
 """
 import numpy as np
 import flexsolve as flx
-from .poyinting_correction_factors import MockPoyintingCorrectionFactors
 from .fugacity_coefficients import IdealFugacityCoefficients
 from .domain import vle_domain
 from .activity_coefficients import EOSActivityCoefficients
 from .lle import LLE, solve_lle_phases
+from .composition import solve_equilibrium_composition
 from ..exceptions import InfeasibleRegion
 from .. import functional as fn
 from .._settings import settings
@@ -24,19 +24,7 @@ __all__ = (
 
 # %% Solvers
 
-def y_iter(y, y_phi, phi, T, P):
-    y = fn.normalize(y)
-    return y_phi / phi(y, T, P)
-
-def solve_y(y_phi, phi, T, P, y_guess):
-    if isinstance(phi, IdealFugacityCoefficients): return y_phi
-    return flx.wegstein(y_iter, y_phi, 1e-12, args=(y_phi, phi, T, P), 
-                        checkiter=False,
-                        checkconvergence=False, 
-                        convergenceiter=5,
-                        maxiter=BubblePoint.maxiter)
-
-def bubble_point_P_error_phi(P, T, z, Psats, y, phi_l, phi_g, pcf):
+def bubble_point_P_error_phi(P, T, z, y, phi_l, phi_g):
     """
     Return the bubble point error, 1 - sum(y), of a liquid with composition z
     at T and P using fugacity coefficients for both phases (phi-phi). The
@@ -45,11 +33,11 @@ def bubble_point_P_error_phi(P, T, z, Psats, y, phi_l, phi_g, pcf):
     
     """
     if P <= 0: raise InfeasibleRegion('negative pressure')
-    if isinstance(pcf, MockPoyintingCorrectionFactors):
-        y_phi = z * phi_l(z, T, P)
+    y_phi = z * phi_l(z, T, P)
+    if isinstance(phi_g, IdealFugacityCoefficients):
+        y[:] = y_phi
     else:
-        y_phi = z * phi_l(z, T, P) * pcf(T, P, Psats)
-    y[:] = solve_y(y_phi, phi_g, T, P, y)
+        y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
     return 1. - y.sum()
 
 def solve_bubble_point_P(f, args, P_guess, Pmin=0., Pmax=np.inf):
@@ -250,13 +238,12 @@ class BubblePoint:
     
     def _T_error_phi(self, T, P, z, y):
         if T <= 0: raise InfeasibleRegion('negative temperature')
-        if isinstance(self.pcf, MockPoyintingCorrectionFactors):
-            y_phi = z * self.phi_l(z, T, P)
+        y_phi = z * self.phi_l(z, T, P)
+        phi_g = self.phi_g
+        if isinstance(phi_g, IdealFugacityCoefficients):
+            y[:] = y_phi
         else:
-            Psats = np.array([i(T) for i in self.Psats], dtype=float)
-            pcf = self.pcf(T, P, Psats)
-            y_phi = z * self.phi_l(z, T, P) * pcf
-        y[:] = solve_y(y_phi, self.phi_g, T, P, y)
+            y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
         return 1. - y.sum()
     
     def _T_error_gamma(self, T, P, z_over_P, z, y):
@@ -266,7 +253,11 @@ class BubblePoint:
                   * Psats
                   * self.gamma(z, T, P) 
                   * self.pcf(T, P, Psats))
-        y[:] = solve_y(y_phi, self.phi_g, T, P, y)
+        phi_g = self.phi_g
+        if isinstance(phi_g, IdealFugacityCoefficients):
+            y[:] = y_phi
+        else:
+            y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
         return 1. - y.sum()
     
     def _T_error_lle_gamma(self, T, P, z, y, x, α):
@@ -278,22 +269,34 @@ class BubblePoint:
                   * Psats
                   * self.gamma(x, T, P) 
                   * self.pcf(T, P, Psats))
-        y[:] = solve_y(y_phi, self.phi_g, T, P, y)
+        phi_g = self.phi_g
+        if isinstance(phi_g, IdealFugacityCoefficients):
+            y[:] = y_phi
+        else:
+            y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
         return 1. - y.sum()
     
-    def _P_error_phi(self, P, T, z, Psats, y):
-        return bubble_point_P_error_phi(P, T, z, Psats, y, self.phi_l, self.phi_g, self.pcf)
+    def _P_error_phi(self, P, T, z, y):
+        return bubble_point_P_error_phi(P, T, z, y, self.phi_l, self.phi_g)
     
     def _P_error_gamma(self, P, T, z_Psat_gamma, Psats, y):
         if P <= 0: raise InfeasibleRegion('negative pressure')
         y_phi = z_Psat_gamma * self.pcf(T, P, Psats) / P
-        y[:] = solve_y(y_phi, self.phi_g, T, P, y)
+        phi_g = self.phi_g
+        if isinstance(phi_g, IdealFugacityCoefficients):
+            y[:] = y_phi
+        else:
+            y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
         return 1. - y.sum()
         
     def _P_error_gamma_dep(self, P, T, z, Psats, z_Psats, y):
         if P <= 0: raise InfeasibleRegion('negative pressure')
         y_phi = z_Psats * self.gamma(z, T, P) * self.pcf(T, P, Psats) / P
-        y[:] = solve_y(y_phi, self.phi_g, T, P, y)
+        phi_g = self.phi_g
+        if isinstance(phi_g, IdealFugacityCoefficients):
+            y[:] = y_phi
+        else:
+            y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
         return 1. - y.sum()
     
     def _T_error_reactive_gamma(self, T, P, z, dz, y, x, liquid_conversion):
@@ -306,7 +309,11 @@ class BubblePoint:
                   * Psats
                   * self.gamma(x, T, P) 
                   * self.pcf(T, P, Psats))
-        y[:] = solve_y(y_phi, self.phi_g, T, P, y)
+        phi_g = self.phi_g
+        if isinstance(phi_g, IdealFugacityCoefficients):
+            y[:] = y_phi
+        else:
+            y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
         return 1. - y.sum()
     
     def _P_error_reactive_gamma(self, P, T, Psats, z, dz, y, x, liquid_conversion):
@@ -316,7 +323,11 @@ class BubblePoint:
         x /= x.sum()
         z_Psat_gamma = x * Psats * self.gamma(x, T, P)
         y_phi = z_Psat_gamma * self.pcf(T, P, Psats) / P
-        y[:] = solve_y(y_phi, self.phi_g, T, P, y)
+        phi_g = self.phi_g
+        if isinstance(phi_g, IdealFugacityCoefficients):
+            y[:] = y_phi
+        else:
+            y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
         return 1. - y.sum()
     
     def _solve_Ty_lle(self, z, P):
@@ -548,7 +559,7 @@ class BubblePoint:
                     P_guess, y = self._Py_ideal(z_Psats)
                     f = self._P_error_phi
                     α = None
-                    args = (T, z, Psats, y)
+                    args = (T, z, y)
             else:
                 z_Psats = z * Psats
                 z_Psat_gamma = z_Psats * self.gamma(z, T, 101325)
