@@ -332,9 +332,7 @@ class DewPoint:
                                      checkiter=False, checkbounds=False,
                                      maxiter=self.maxiter)
         f(T, *args) # Make sure x corresponds to T
-        P, z, *_, x = args
-        error = self._residual(T, P, z, x)
-        return T, error
+        return T
 
     def _solve_P(self, f, args, P_guess0, P_guess1):
         try:
@@ -349,49 +347,69 @@ class DewPoint:
                                      checkiter=False, checkbounds=False,
                                      maxiter=self.maxiter)
         f(P, *args) # Make sure x corresponds to P
-        T, z, *_, x = args
-        return P, self._residual(T, P, z, x)
+        return P
 
-    def _find_stable_liquid_root(self, f, args, z, x, T, P, solve_T):
-        # With liquid-liquid immiscibility, x * gamma(x) = f_vapor has
-        # multiple roots. The dew point is the first liquid to form (highest
-        # T at given P; lowest P at given T). The liquids from LLE of the
-        # vapor composition (where no component is a trace) are guesses for
-        # these roots. Any root that is an unstable liquid splits into two
-        # liquids (by LLE), each of which is a guess for the root that forms
-        # first. So, the order is: (1) LLE of the vapor composition, then
-        # (2) LLE of the current root until it is a stable liquid. Only roots
-        # that form first by more than the solver tolerance are accepted.
-        for i in range(self.lle_maxiter):
-            xa, xb, _ = self._lle_phases(z if i == 0 else x / x.sum(), T, P)
-            if xb is None:
-                if i == 0: continue # Check the root itself
-                break
-            x_root = x.copy()
-            best = T if solve_T else P
-            x_best = None
+    # With liquid-liquid immiscibility, x * gamma(x) = f_vapor has multiple
+    # roots. The dew point is the first liquid to form (highest T at given P;
+    # lowest P at given T). The liquids from LLE of the vapor composition
+    # (where no component is a trace) are guesses for these roots. Any root
+    # that is an unstable liquid splits into two liquids (by LLE), each of
+    # which is a guess for the root that forms first. So, the order is:
+    # (1) LLE of the vapor composition, then (2) LLE of the current root
+    # until it is a stable liquid. Only roots that form first by more than
+    # the solver tolerance are accepted.
+
+    def _solve_T_stable(self, f, args, z, x, T_guess0, T_guess1):
+        solve_T = self._solve_T
+        T_tol = self.T_tol
+        residual = self._residual
+        residual_tol = self.residual_tol
+        lle_phases = self._lle_phases
+        P = args[0]
+        T_stable = solve_T(f, args, T_guess0, T_guess1)
+        x_stable = x.copy()
+
+        # LLE of the current root until it is a stable liquid
+        for _ in range(self.lle_maxiter):
+            xa, xb, _ = lle_phases(x_stable, T_stable, P)
+            if xb is None: break
+            done = True
             for x_trial in (xa, xb):
                 x[:] = x_trial
-                try:
-                    if solve_T:
-                        new, error = self._solve_T(f, args, T, T + 1e-3)
-                        better = new > best + self.T_tol
-                    else:
-                        new, error = self._solve_P(f, args, P, P - 1.)
-                        better = new < best - self.P_tol
-                except Exception:
-                    continue
-                if error < self.residual_tol and better:
-                    best = new
-                    x_best = x.copy()
-            if x_best is None:
-                x[:] = x_root
-                if i == 0: continue # Check the root itself
-                break
-            x[:] = x_best
-            if solve_T: T = best
-            else: P = best
-        return T if solve_T else P
+                T_trial = solve_T(f, args, T_stable, T_stable + 1e-3)
+                if T_trial > T_stable + T_tol and residual(T_trial, P, z, x) < residual_tol:
+                    T_stable = T_trial
+                    x_stable = x.copy()
+                    done = False
+            if done: break
+        x[:] = x_stable
+        return T_stable
+
+    def _solve_P_stable(self, f, args, z, x, P_guess0, P_guess1):
+        solve_P = self._solve_P
+        P_tol = self.P_tol
+        residual = self._residual
+        residual_tol = self.residual_tol
+        lle_phases = self._lle_phases
+        T = args[0]
+        P_stable = solve_P(f, args, P_guess0, P_guess1)
+        x_stable = x.copy()
+        
+        # LLE of the current root until it is a stable liquid
+        for _ in range(self.lle_maxiter):
+            xa, xb, _ = lle_phases(x_stable, T, P_stable)
+            if xb is None: break
+            done = True
+            for x_trial in (xa, xb):
+                x[:] = x_trial
+                P_trial = solve_P(f, args, P_stable, P_stable + 1)
+                if P_trial < P_stable - P_tol and residual(T, P_trial, z, x) < residual_tol:
+                    P_stable = P_trial
+                    x_stable = x.copy()
+                    done = False
+            if done: break
+        x[:] = x_stable
+        return P_stable
 
     def __call__(self, z, *, T=None, P=None, gas_conversion=None, guess=None, lle=False):
         z = np.asarray(z, float)
@@ -459,10 +477,10 @@ class DewPoint:
             else:
                 f = self._T_error_gamma
                 args = (P, z_norm, zP, x)
-            T, error = self._solve_T(f, args, T_guess0, T_guess1)
             if lle and self.gamma is not None:
-                T = self._find_stable_liquid_root(f, args, z_norm, x, T, P, True)
-                f(T, *args) # Make sure x corresponds to T
+                T = self._solve_T_stable(f, args, z_norm, x, T_guess0, T_guess1)
+            else:
+                T = self._solve_T(f, args, T_guess0, T_guess1)
             return T, fn.normalize(x)
         else:
             if self.gamma is None:
@@ -541,10 +559,10 @@ class DewPoint:
             else:
                 args = (T, z_norm, z_over_Psats, Psats, x)
                 f = self._P_error_gamma
-            P, error = self._solve_P(f, args, P_guess0, P_guess1)
             if lle and self.gamma is not None:
-                P = self._find_stable_liquid_root(f, args, z_norm, x, T, P, False)
-                f(P, *args) # Make sure x corresponds to P
+                P = self._solve_P_stable(f, args, z_norm, x, P_guess0, P_guess1)
+            else:
+                P = self._solve_P(f, args, P_guess0, P_guess1)
             return P, fn.normalize(x)
         else:
             if self.gamma is None:
