@@ -685,7 +685,15 @@ class Reaction:
         """
         React stream material adiabatically, accounting for the change in enthalpy
         due to the heat of reaction.
-        
+
+        Notes
+        -----
+        This method does not calculate phase equilibrium. If vapor and liquid
+        can coexist, use ``stream.vle(H=stream.H, P=stream.P)`` after the
+        reaction to calculate the equilibrium phase split at the resulting
+        enthalpy and pressure. This flash is for vapor-liquid systems; it does
+        not account for solids.
+
         Examples
         --------
         Note how the stream temperature changes after each reaction due to the
@@ -795,7 +803,27 @@ class Reaction:
                         O2   94.6
                         CO2  0.35
                         H2O  107
-        
+
+        Fixed-conversion steam dissociation followed by an explicit
+        vapor-liquid flash. The reaction alone leaves the stream in the gas
+        phase:
+
+        >>> thermo = tmo.Thermo(
+        ...     ['H2O', 'O2', 'H2'], Gamma=tmo.equilibrium.IdealActivityCoefficients,
+        ... )
+        >>> reaction = tmo.Reaction(
+        ...     '2H2O -> O2 + 2H2', reactant='H2O', X=0.13,
+        ...     chemicals=thermo.chemicals,
+        ... )
+        >>> feed = tmo.Stream(H2O=1, T=1173.15, P=1e5, units='kg/s',
+        ...                   phase='g', thermo=thermo)
+        >>> reaction.adiabatic_reaction(feed)
+        >>> feed.phase
+        'g'
+        >>> feed.vle(H=feed.H, P=feed.P)
+        >>> 0 < feed['l'].F_mol < feed.F_mol
+        True
+
         """
         if not isinstance(stream, tmo.Stream):
             raise ValueError(f"stream must be a Stream object, not a '{type(stream).__name__}' object")
