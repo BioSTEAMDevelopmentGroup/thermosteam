@@ -25,7 +25,13 @@ class PoyintingCorrectionFactors:
     
     __call__(self, T: float, P: float):
         Should accept the temperature `T` (in Kelvin) and pressure `P` (in Pascal),
-        and return an array of Poyinting correction factors. 
+        and return an array of Poyinting correction factors.
+    
+    H(mixture, mol, T: float, P: float), S(...), Cn(...):
+        Class methods that should return the pressure correction to the 
+        enthalpy [J], entropy [J/K], and heat capacity [J/K] of a liquid 
+        (consistent with the Poyinting correction factors), given the mixture 
+        model that calls it. 
         
     """
     __slots__ = ()
@@ -64,6 +70,33 @@ class MockPoyintingCorrectionFactors(PoyintingCorrectionFactors):
     def __call__(self, T, P, Psats=None):
         return 1.
 
+    @classmethod
+    def H(cls, mixture, mol, T, P):
+        return 0.
+
+    @classmethod
+    def S(cls, mixture, mol, T, P):
+        return 0.
+
+    @classmethod
+    def Cn(cls, mixture, mol, T, P):
+        return 0.
+
+
+def liquid_volume_and_derivatives(V, T, P, dT=0.05):
+    """
+    Return the liquid volume [m^3/mol] and its first [m^3/mol/K] and second
+    [m^3/mol/K^2] temperature derivatives at constant pressure using 
+    five-point central differences with a fixed temperature step [K].
+    """
+    V_minus_2 = V(T - 2 * dT, P)
+    V_minus_1 = V(T - dT, P)
+    V_0 = V(T, P)
+    V_plus_1 = V(T + dT, P)
+    V_plus_2 = V(T + 2 * dT, P)
+    dV_dT = (V_minus_2 - 8 * V_minus_1 + 8 * V_plus_1 - V_plus_2) / (12 * dT)
+    d2V_dT2 = (16 * (V_minus_1 + V_plus_1) - V_minus_2 - V_plus_2 - 30 * V_0) / (12 * dT * dT)
+    return V_0, dV_dT, d2V_dT2
 
 @njit(cache=True)
 def ideal_gas_poyinting_correction_factors(T, P, vls, Psats):
@@ -101,5 +134,49 @@ class IdealGasPoyintingCorrectionFactors(PoyintingCorrectionFactors):
         pcf = np.ones(len(self._chemicals))
         pcf[index] = ideal_gas_poyinting_correction_factors(T, P, vls, Psats)
         return pcf
+
+    # The Poyinting correction adds V * (P - Psat) to the Gibbs free energy of
+    # each liquid chemical (assuming an incompressible liquid) when P > Psat.
+
+    @classmethod
+    def H(cls, mixture, mol, T, P):
+        """Return the pressure correction to the enthalpy of a liquid [J], (V - T * dV/dT) * (P - Psat)."""
+        chemicals = mixture.chemicals
+        H = 0.
+        for i, n in mol.nonzero_items():
+            chemical = chemicals[i]
+            dP = P - chemical.Psat(T)
+            if dP <= 0.: continue
+            V, dV_dT, d2V_dT2 = liquid_volume_and_derivatives(chemical.V.l, T, P)
+            H += n * (V - T * dV_dT) * dP
+        return H
+
+    @classmethod
+    def S(cls, mixture, mol, T, P):
+        """Return the pressure correction to the entropy of a liquid [J/K], -dV/dT * (P - Psat)."""
+        chemicals = mixture.chemicals
+        S = 0.
+        for i, n in mol.nonzero_items():
+            chemical = chemicals[i]
+            dP = P - chemical.Psat(T)
+            if dP <= 0.: continue
+            V, dV_dT, d2V_dT2 = liquid_volume_and_derivatives(chemical.V.l, T, P)
+            S -= n * dV_dT * dP
+        return S
+
+    @classmethod
+    def Cn(cls, mixture, mol, T, P):
+        """Return the pressure correction to the heat capacity of a liquid [J/K] (temperature derivative of the enthalpy correction)."""
+        chemicals = mixture.chemicals
+        Cn = 0.
+        for i, n in mol.nonzero_items():
+            chemical = chemicals[i]
+            Psat = chemical.Psat
+            dP = P - Psat(T)
+            if dP <= 0.: continue
+            V, dV_dT, d2V_dT2 = liquid_volume_and_derivatives(chemical.V.l, T, P)
+            dPsat_dT = Psat.T_dependent_property_derivative(T)
+            Cn -= n * (T * d2V_dT2 * dP + (V - T * dV_dT) * dPsat_dT)
+        return Cn
         
 poyinting_correction_factor_classes = [MockPoyintingCorrectionFactors, IdealGasPoyintingCorrectionFactors]

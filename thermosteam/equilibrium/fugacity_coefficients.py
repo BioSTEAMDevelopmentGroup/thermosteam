@@ -11,6 +11,7 @@ from .ideal import ideal
 import thermosteam as tmo
 from .interaction_parameters import get_kijs
 from thermo import eos_mix
+from ..exceptions import InfeasibleRegion
 import numpy as np
 
 __all__ = ('FugacityCoefficients', 
@@ -146,11 +147,9 @@ class GCEOSFugacityCoefficients(FugacityCoefficients):
     
     def __call__(self, x, T, P):
         eos = self.eos(x, T, P)
-        try:
-            Z = eos.Z_g if self._phase == 'g' else eos.Z_l
-            return np.exp(eos.fugacity_coefficients(Z))
-        except:
-            return np.ones(self._N_chemicals)
+        Z = 'Z_g' if self._phase == 'g' else 'Z_l'
+        if not hasattr(eos, Z): return np.ones(self._N_chemicals)
+        return np.exp(eos.fugacity_coefficients(getattr(eos, Z)))
     f = __call__
     args = ()
 

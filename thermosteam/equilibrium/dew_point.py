@@ -12,7 +12,7 @@ import flexsolve as flx
 from .. import functional as fn
 from ..exceptions import InfeasibleRegion
 from .._settings import settings
-from .domain import vle_domain
+from .domain import vle_domain, pseudo_vapor_pressures
 from .activity_coefficients import EOSActivityCoefficients
 from .lle import LLE, solve_lle_phases
 from .composition import solve_equilibrium_composition
@@ -22,9 +22,10 @@ __all__ = ('DewPoint',)
 # %% Dew point values container
 
 class DewPointValues:
-    __slots__ = ('T', 'P', 'IDs', 'z', 'x')
+    __slots__ = ('T', 'P', 'IDs', 'z', 'x', 'residual')
     
-    def __init__(self, T, P, IDs, z, x):
+    def __init__(self, T, P, IDs, z, x, residual=0.):
+        self.residual = residual
         self.T = T
         self.P = P
         self.IDs = IDs
@@ -88,7 +89,7 @@ class DewPoint:
     """
     __slots__ = ('chemicals', 'phi_g', 'phi_l', 'gamma', 'IDs', 
                  'pcf', 'Psats', 'Tmin', 'Tmax', 'Pmin', 'Pmax',
-                 'thermo', '_lle', '_lle_index')
+                 'thermo', '_lle', '_lle_index', '_residual')
     _cached = {}
     maxiter = 50
     T_tol = 1e-9
@@ -116,12 +117,15 @@ class DewPoint:
             if issubclass(thermo.Gamma, EOSActivityCoefficients): # Use phi-phi
                 self.phi_l = thermo.Phi(chemicals, 'l')
                 self.gamma = None
+                # Vapor pressures are only initial guesses and bounds,
+                # which must be realistic for supercritical chemicals
+                self.Psats = Psats = pseudo_vapor_pressures(chemicals)
             else:
                 self.phi_l = None
                 self.gamma = thermo.Gamma(chemicals)
+                self.Psats = Psats = [i.Psat for i in chemicals]
             self.phi_g = thermo.Phi(chemicals, 'g')
             self.pcf = thermo.PCF(chemicals)
-            self.Psats = Psats = [i.Psat for i in chemicals]
             Tmin, Tmax = vle_domain(chemicals)
             self.Tmin = Tmin
             self.Tmax = Tmax
@@ -204,7 +208,7 @@ class DewPoint:
         x[:] = self._solve_x(x_gamma, T, P, x)
         return 1 - x.sum()
     
-    def _residual(self, T, P, z, x):
+    def residual(self, T, P, z, x):
         # Sum of absolute residuals of the fugacity balances (liquid fugacity
         # with the normalized liquid composition minus vapor fugacity, 
         # divided by P) and the mass balance (unnormalized liquid composition).
@@ -244,7 +248,7 @@ class DewPoint:
         x = z_over_Psats * P
         return P, x
     
-    def _solve_T(self, f, args, T_guess0, T_guess1):
+    def _solve_T(self, f, args, x, T_guess0, T_guess1):
         try:
             T = flx.aitken_secant(f, T_guess0, T_guess1,
                                   self.T_tol, 5e-12, args,
@@ -253,27 +257,39 @@ class DewPoint:
         except (RuntimeError, InfeasibleRegion, FloatingPointError):
             Tmin = max(self.Tmin_factor * T_guess0, self.Tmin)
             Tmax = min(self.Tmax_factor * T_guess0, self.Tmax)
-            T = flx.IQ_interpolation(f, Tmin, Tmax,
-                                     f(Tmin, *args), f(Tmax, *args),
+            # Hold the liquid compositions at the bounds in case the solver 
+            # returns a bound without evaluating it again
+            y_min = f(Tmin, *args)
+            x_min = x.copy()
+            y_max = f(Tmax, *args)
+            x_max = x.copy()
+            T = flx.IQ_interpolation(f, Tmin, Tmax, y_min, y_max,
                                      T_guess0, self.T_tol, 5e-12, args,
                                      checkiter=False, checkbounds=False,
                                      maxiter=self.maxiter)
-        f(T, *args) # Make sure x corresponds to T
+            if T == Tmin: x[:] = x_min
+            elif T == Tmax: x[:] = x_max
         return T
 
-    def _solve_P(self, f, args, P_guess0, P_guess1):
+    def _solve_P(self, f, args, x, P_guess0, P_guess1):
         try:
             P = flx.aitken_secant(f, P_guess0, P_guess1, self.P_tol, 5e-12, args,
                                   checkiter=False, maxiter=self.maxiter)
         except (RuntimeError, InfeasibleRegion, FloatingPointError):
             Pmin = max(self.Pmin_factor * P_guess0, self.Pmin)
             Pmax = min(self.Pmax_factor * P_guess0, self.Pmax)
-            P = flx.IQ_interpolation(f, Pmin, Pmax,
-                                     f(Pmin, *args), f(Pmax, *args),
+            # Hold the liquid compositions at the bounds in case the solver 
+            # returns a bound without evaluating it again
+            y_min = f(Pmin, *args)
+            x_min = x.copy()
+            y_max = f(Pmax, *args)
+            x_max = x.copy()
+            P = flx.IQ_interpolation(f, Pmin, Pmax, y_min, y_max,
                                      P_guess0, self.P_tol, 5e-12, args,
                                      checkiter=False, checkbounds=False,
                                      maxiter=self.maxiter)
-        f(P, *args) # Make sure x corresponds to P
+            if P == Pmin: x[:] = x_min
+            elif P == Pmax: x[:] = x_max
         return P
 
     # With liquid-liquid immiscibility, x * gamma(x) = f_vapor has multiple
@@ -289,12 +305,13 @@ class DewPoint:
     def _solve_T_stable(self, f, args, z, x, T_guess0, T_guess1):
         solve_T = self._solve_T
         T_tol = self.T_tol
-        residual = self._residual
+        residual = self.residual
         residual_tol = self.residual_tol
         lle_phases = self._lle_phases
         P = args[0]
-        T_stable = solve_T(f, args, T_guess0, T_guess1)
+        T_stable = solve_T(f, args, x, T_guess0, T_guess1)
         x_stable = x.copy()
+        residual_stable = residual(T_stable, P, z, x)
 
         # LLE of the current root until it is a stable liquid
         for _ in range(self.lle_maxiter):
@@ -303,24 +320,28 @@ class DewPoint:
             done = True
             for x_trial in (xa, xb):
                 x[:] = x_trial
-                T_trial = solve_T(f, args, T_stable, T_stable + 1e-3)
-                if T_trial > T_stable + T_tol and residual(T_trial, P, z, x) < residual_tol:
+                T_trial = solve_T(f, args, x, T_stable, T_stable + 1e-3)
+                residual_trial = residual(T_trial, P, z, x)
+                if T_trial > T_stable + T_tol and residual_trial < residual_tol:
                     T_stable = T_trial
                     x_stable = x.copy()
+                    residual_stable = residual_trial
                     done = False
             if done: break
         x[:] = x_stable
+        self._residual = residual_stable
         return T_stable
 
     def _solve_P_stable(self, f, args, z, x, P_guess0, P_guess1):
         solve_P = self._solve_P
         P_tol = self.P_tol
-        residual = self._residual
+        residual = self.residual
         residual_tol = self.residual_tol
         lle_phases = self._lle_phases
         T = args[0]
-        P_stable = solve_P(f, args, P_guess0, P_guess1)
+        P_stable = solve_P(f, args, x, P_guess0, P_guess1)
         x_stable = x.copy()
+        residual_stable = residual(T, P_stable, z, x)
         
         # LLE of the current root until it is a stable liquid
         for _ in range(self.lle_maxiter):
@@ -329,13 +350,16 @@ class DewPoint:
             done = True
             for x_trial in (xa, xb):
                 x[:] = x_trial
-                P_trial = solve_P(f, args, P_stable, P_stable + 1)
-                if P_trial < P_stable - P_tol and residual(T, P_trial, z, x) < residual_tol:
+                P_trial = solve_P(f, args, x, P_stable, P_stable + 1)
+                residual_trial = residual(T, P_trial, z, x)
+                if P_trial < P_stable - P_tol and residual_trial < residual_tol:
                     P_stable = P_trial
                     x_stable = x.copy()
+                    residual_stable = residual_trial
                     done = False
             if done: break
         x[:] = x_stable
+        self._residual = residual_stable
         return P_stable
 
     def __call__(self, z, *, T=None, P=None, gas_conversion=None, guess=None, lle=False):
@@ -350,7 +374,7 @@ class DewPoint:
         if gas_conversion:
             return ReactiveDewPointValues(T, P, self.IDs, z, *args)
         else:
-            return DewPointValues(T, P, self.IDs, z, *args)
+            return DewPointValues(T, P, self.IDs, z, *args, residual=self._residual)
     
     def solve_Tx(self, z, P, gas_conversion=None, guess=None, lle=False):
         """
@@ -389,6 +413,7 @@ class DewPoint:
             chemical = self.chemicals[fn.first_true_index(positives)]
             T = chemical.Tsat(P, check_validity=False) if P <= chemical.Pc else chemical.Tc
             x = z.copy()
+            self._residual = 0.
             return T, fn.normalize(x)
         elif gas_conversion is None:
             z_norm = z/z.sum()
@@ -407,7 +432,8 @@ class DewPoint:
             if lle and self.gamma is not None:
                 T = self._solve_T_stable(f, args, z_norm, x, T_guess0, T_guess1)
             else:
-                T = self._solve_T(f, args, T_guess0, T_guess1)
+                T = self._solve_T(f, args, x, T_guess0, T_guess1)
+                self._residual = self.residual(T, P, z_norm, x)
             return T, fn.normalize(x)
         else:
             if self.gamma is None:
@@ -470,6 +496,7 @@ class DewPoint:
             chemical = self.chemicals[fn.first_true_index(z)]
             P = chemical.Psat(T) if T <= chemical.Tc else chemical.Pc
             x = z.copy()
+            self._residual = 0.
             return P, fn.normalize(x)
         elif gas_conversion is None:
             z_norm = z / z.sum()
@@ -488,8 +515,20 @@ class DewPoint:
                 f = self._P_error_gamma
             if lle and self.gamma is not None:
                 P = self._solve_P_stable(f, args, z_norm, x, P_guess0, P_guess1)
+            elif self.gamma is None:
+                try:
+                    P = flx.aitken_secant(f, P_guess0, P_guess1, self.P_tol, 5e-12, args,
+                                          checkiter=False, maxiter=self.maxiter)
+                except (RuntimeError, InfeasibleRegion, FloatingPointError):
+                    # Ideal dew point
+                    P, x = self._Px_ideal(z_over_Psats)
+                else:
+                    if not hasattr(self.phi_g.eos(z_norm, T, P), 'Z_g'): # The vapor root must exist at the dew point
+                        P, x = self._Px_ideal(z_over_Psats) # Ideal dew point
+                self._residual = self.residual(T, P, z_norm, x)
             else:
-                P = self._solve_P(f, args, P_guess0, P_guess1)
+                P = self._solve_P(f, args, x, P_guess0, P_guess1)
+                self._residual = self.residual(T, P, z_norm, x)
             return P, fn.normalize(x)
         else:
             if self.gamma is None:

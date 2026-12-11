@@ -10,7 +10,7 @@
 import numpy as np
 import flexsolve as flx
 from .fugacity_coefficients import IdealFugacityCoefficients
-from .domain import vle_domain
+from .domain import vle_domain, pseudo_vapor_pressures
 from .activity_coefficients import EOSActivityCoefficients
 from .lle import LLE, solve_lle_phases
 from .composition import solve_equilibrium_composition
@@ -22,54 +22,13 @@ __all__ = (
     'BubblePoint', 'BubblePointValues',
 )
 
-# %% Solvers
-
-def bubble_point_P_error_phi(P, T, z, y, phi_l, phi_g):
-    """
-    Return the bubble point error, 1 - sum(y), of a liquid with composition z
-    at T and P using fugacity coefficients for both phases (phi-phi). The
-    error is negative when P is below the bubble point pressure (superheated).
-    The vapor composition, y, is updated in place.
-    
-    """
-    if P <= 0: raise InfeasibleRegion('negative pressure')
-    y_phi = z * phi_l(z, T, P)
-    if isinstance(phi_g, IdealFugacityCoefficients):
-        y[:] = y_phi
-    else:
-        y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
-    return 1. - y.sum()
-
-def solve_bubble_point_P(f, args, P_guess, Pmin=0., Pmax=np.inf):
-    """
-    Return the bubble point pressure that zeros the error function, 
-    f(P, *args), starting from `P_guess` using the settings of `BubblePoint`. 
-    If the secant method fails, the pressure is bracketed between 
-    `BubblePoint.Pmin_factor` and `BubblePoint.Pmax_factor` times `P_guess` 
-    (within the domain, `Pmin` to `Pmax`).
-    
-    """
-    P_tol = BubblePoint.P_tol
-    maxiter = BubblePoint.maxiter
-    try:
-        return flx.aitken_secant(f, P_guess, P_guess-1, P_tol, 1e-9,
-                                 args, checkiter=False, maxiter=maxiter)
-    except RuntimeError:
-        P_lb = max(BubblePoint.Pmin_factor * P_guess, Pmin)
-        P_ub = min(BubblePoint.Pmax_factor * P_guess, Pmax)
-        return flx.IQ_interpolation(f, P_lb, P_ub,
-                                    f(P_lb, *args), f(P_ub, *args),
-                                    P_guess, P_tol, 5e-12, args,
-                                    checkiter=False, checkbounds=False, 
-                                    maxiter=maxiter)
-
-
 # %% Bubble point values container
 
 class BubblePointValues:
-    __slots__ = ('T', 'P', 'IDs', 'z', 'y', 'α')
+    __slots__ = ('T', 'P', 'IDs', 'z', 'y', 'α', 'residual')
     
-    def __init__(self, T, P, IDs, z, y, α=None):
+    def __init__(self, T, P, IDs, z, y, α=None, residual=0.):
+        self.residual = residual
         self.T = T
         self.P = P
         self.IDs = IDs
@@ -180,7 +139,8 @@ class BubblePoint:
     
     """
     __slots__ = ('chemicals', 'IDs', 'gamma', 'phi_g', 'phi_l', 'pcf',
-                 'Psats', 'Tmin', 'Tmax', 'Pmin', 'Pmax', 'thermo', '_lle', '_lle_index')
+                 'Psats', 'Tmin', 'Tmax', 'Pmin', 'Pmax', 'thermo', '_lle', '_lle_index',
+                 '_residual')
     _cached = {}
     maxiter = 100
     T_tol = 1e-12
@@ -211,12 +171,15 @@ class BubblePoint:
             if issubclass(thermo.Gamma, EOSActivityCoefficients): # Use phi-phi
                 self.gamma = None
                 self.phi_l = thermo.Phi(chemicals, 'l')
+                # Vapor pressures are only initial guesses and bounds,
+                # which must be realistic for supercritical chemicals
+                self.Psats = Psats = pseudo_vapor_pressures(chemicals)
             else:
                 self.gamma = thermo.Gamma(chemicals)
                 self.phi_l = None
+                self.Psats = Psats = [i.Psat for i in chemicals]
             self.phi_g = thermo.Phi(chemicals, 'g')
             self.pcf = thermo.PCF(chemicals)
-            self.Psats = Psats = [i.Psat for i in chemicals]
             Tmin, Tmax = vle_domain(chemicals)
             self.Tmin = Tmin
             self.Tmax = Tmax
@@ -235,6 +198,22 @@ class BubblePoint:
             self._lle = lle = LLE(thermo=self.thermo)
             self._lle_index = self.thermo.chemicals.indices(self.IDs)
         return solve_lle_phases(lle, self._lle_index, z, T, P)
+    
+    def residual(self, T, P, x, y):
+        # Sum of absolute residuals of the fugacity balances (liquid fugacity
+        # minus vapor fugacity with the normalized vapor composition, 
+        # divided by P) and the mass balance (unnormalized vapor composition).
+        y_norm = y.copy()
+        y_norm[y_norm < 1e-32] = 1e-32
+        y_norm /= y_norm.sum()
+        phi_g = self.phi_g(y_norm, T, P)
+        gamma = self.gamma
+        if gamma is None:
+            residuals = x * self.phi_l(x, T, P) - y_norm * phi_g
+        else:
+            Psats = np.array([i(T) for i in self.Psats], dtype=float)
+            residuals = x * gamma(x, T, P) * Psats * self.pcf(T, P, Psats) / P - y_norm * phi_g
+        return np.abs(residuals).sum() + abs(1 - y.sum())
     
     def _T_error_phi(self, T, P, z, y):
         if T <= 0: raise InfeasibleRegion('negative temperature')
@@ -277,7 +256,14 @@ class BubblePoint:
         return 1. - y.sum()
     
     def _P_error_phi(self, P, T, z, y):
-        return bubble_point_P_error_phi(P, T, z, y, self.phi_l, self.phi_g)
+        if P <= 0: raise InfeasibleRegion('negative pressure')
+        y_phi = z * self.phi_l(z, T, P)
+        phi_g = self.phi_g
+        if isinstance(phi_g, IdealFugacityCoefficients):
+            y[:] = y_phi
+        else:
+            y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
+        return 1. - y.sum()
     
     def _P_error_gamma(self, P, T, z_Psat_gamma, Psats, y):
         if P <= 0: raise InfeasibleRegion('negative pressure')
@@ -395,7 +381,7 @@ class BubblePoint:
         if liquid_conversion:
             return ReactiveBubblePointValues(T, P, self.IDs, z, *args)
         else:
-            return BubblePointValues(T, P, self.IDs, z, *args)
+            return BubblePointValues(T, P, self.IDs, z, *args, residual=self._residual)
     
     def solve_Ty(self, z, P, liquid_conversion=None, lle=False, full=False):
         """
@@ -434,6 +420,7 @@ class BubblePoint:
             chemical = self.chemicals[fn.first_true_index(positives)]
             T = chemical.Tsat(P, check_validity=False) if P <= chemical.Pc else chemical.Tc
             y = z.copy()
+            self._residual = 0.
             return T, fn.normalize(y)
         elif liquid_conversion is None:
             z_total = z.sum()
@@ -453,6 +440,7 @@ class BubblePoint:
                     if result is not None:
                         T, y, α = result
                         α = α * z_total
+                        self._residual = self.residual(T, P, α / α.sum(), y)
                         return (T, y, α) if full else (T, y)
                     # Outer loop failed; solve LLE at every temperature iteration
                     x = z.copy()
@@ -463,22 +451,23 @@ class BubblePoint:
                     f = self._T_error_gamma
                     α = None
                     args = (P, z_over_P, z, y)
+            Tmin = max(self.Tmin_factor * T_guess, self.Tmin)
+            Tmax = min(self.Tmax_factor * T_guess, self.Tmax)
             try:
                 T = flx.aitken_secant(f, T_guess, T_guess + 1e-3,
                                       self.T_tol, 5e-12, args,
-                                      checkiter=False, 
+                                      checkiter=False,
                                       maxiter=self.maxiter)
             except RuntimeError:
-                Tmin = max(self.Tmin_factor * T_guess, self.Tmin)
-                Tmax = min(self.Tmax_factor * T_guess, self.Tmax)
-                T = flx.IQ_interpolation(f, Tmin, Tmax,
-                                         f(Tmin, *args), f(Tmax, *args),
-                                         T_guess, self.T_tol, 5e-12, args, 
-                                         checkiter=False, checkbounds=False, 
-                                         maxiter=self.maxiter)
-            if α is not None:
-                f(T, *args) # Make sure LLE and vapor results correspond to final T
-                α = α * z_total
+                solved = False
+            else:
+                solved = T <= Tmax
+            if not solved:
+                # Use the lower bound regardless of the residual
+                T = Tmin
+                f(T, *args) # Tmin was not solved for; make sure vapor results correspond to it
+            if α is not None: α = α * z_total
+            self._residual = self.residual(T, P, z if α is None else α / α.sum(), y)
             y = fn.normalize(y)
             return (T, y, α) if full else (T, y)
         else:
@@ -543,6 +532,7 @@ class BubblePoint:
             chemical = self.chemicals[fn.first_true_index(positives)]
             P = chemical.Psat(T) if T <= chemical.Tc else chemical.Pc
             y = z.copy()
+            self._residual = 0.
             return P, fn.normalize(y)
         elif liquid_conversion is None:
             if T > self.Tmax: T = self.Tmax
@@ -583,10 +573,26 @@ class BubblePoint:
                 else:
                     f = self._P_error_gamma
                     args = (T, z_Psat_gamma, Psats, y)
-            P = solve_bubble_point_P(f, args, P_guess, self.Pmin, self.Pmax)
-            if α is not None:
-                f(P, *args) # Make sure LLE and vapor results correspond to final P
-                α = α * z_total
+            Pmin = max(self.Pmin_factor * P_guess, self.Pmin)
+            Pmax = min(self.Pmax_factor * P_guess, self.Pmax)
+            try:
+                P = flx.aitken_secant(f, P_guess, P_guess - 1, self.P_tol, 1e-9,
+                                      args, checkiter=False, maxiter=self.maxiter)
+            except (RuntimeError, InfeasibleRegion, FloatingPointError):
+                solved = False
+            else:
+                # With equations of state, the liquid root must exist at the bubble point
+                solved = P >= Pmin and (self.gamma is not None or hasattr(self.phi_l.eos(z, T, P), 'Z_l'))
+            if not solved:
+                if self.gamma is None:
+                    # Ideal bubble point
+                    P, y = self._Py_ideal(z_Psats)
+                else:
+                    # Use the upper bound regardless of the residual
+                    P = Pmax
+                    f(P, *args) # Pmax was not solved for; make sure vapor results correspond to it
+            if α is not None: α = α * z_total
+            self._residual = self.residual(T, P, z if α is None else α / α.sum(), y)
             y = fn.normalize(y)
             return (P, y, α) if full else (P, y)
         else:
@@ -601,7 +607,17 @@ class BubblePoint:
                 z_Psat_gamma = z * Psats * self.gamma(z_norm, T, 101325)
                 P_guess, y = self._Py_ideal(z_Psat_gamma)
                 args = (T, Psats, z_norm, dz, y, x, liquid_conversion)
-            P = solve_bubble_point_P(f, args, P_guess, self.Pmin, self.Pmax)
+            try:
+                P = flx.aitken_secant(f, P_guess, P_guess - 1, self.P_tol, 1e-9,
+                                      args, checkiter=False, maxiter=self.maxiter)
+            except RuntimeError:
+                Pmin = max(self.Pmin_factor * P_guess, self.Pmin)
+                Pmax = min(self.Pmax_factor * P_guess, self.Pmax)
+                P = flx.IQ_interpolation(f, Pmin, Pmax,
+                                         f(Pmin, *args), f(Pmax, *args),
+                                         P_guess, self.P_tol, 5e-12, args,
+                                         checkiter=False, checkbounds=False,
+                                         maxiter=self.maxiter)
             return P, dz, fn.normalize(y), x
     
     def __repr__(self):

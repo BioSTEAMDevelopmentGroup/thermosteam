@@ -632,7 +632,14 @@ class VLE(Equilibrium, phases='lg'):
         # Guess composition in the vapor is a
         # weighted average of bubble/dew points
         dP = (P_bubble - P_dew)
-        V = (P - P_dew) / dP if dP > 1. else 0.5
+        if dP <= 1.:
+            V = 0.5
+        elif self._gamma is None: 
+            # With equations of state, weigh in log pressure (partition coefficients 
+            # scale with 1 / P) to avoid liquid guesses without a liquid root
+            V = np.log(P / P_dew) / np.log(P_bubble / P_dew)
+        else:
+            V = (P - P_dew) / dP
         self._refresh_K(V, y_bubble, x_dew, dz_bubble, dz_dew)
         self._solve_TP(T, P, gas_conversion, liquid_conversion)
         

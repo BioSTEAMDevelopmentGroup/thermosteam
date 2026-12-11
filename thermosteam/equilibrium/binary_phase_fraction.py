@@ -53,24 +53,11 @@ def phase_fraction(zs, Ks, guess=None, za=0., zb=0.):
 def phase_composition(zs, Ks, phi):
     return zs * Ks / (phi * Ks + (1. - phi))
 
-def solve_phase_fraction_Rashford_Rice(zs, Ks, guess, za=0, zb=0):
+@njit(cache=True)
+def solve_phase_fraction_Rashford_Rice(zs, Ks, guess=None, za=0, zb=0):
     """
     Return phase fraction for N-component binary equilibrium by
     numerically solving the Rashford Rice equation.
-    
-    """
-    return solve_phase_fraction_Rashford_Rice_jit(
-        np.asarray(zs, dtype=float), np.asarray(Ks, dtype=float),
-        -1. if guess is None else float(guess), float(za), float(zb),
-    )
-
-@njit(cache=True)
-def solve_phase_fraction_Rashford_Rice_jit(zs, Ks, guess, za, zb):
-    """
-    Return phase fraction for N-component binary equilibrium by solving the 
-    Rashford Rice equation with a safeguarded Newton-bisection method (the 
-    objective function is strictly increasing in the phase fraction). A 
-    negative `guess` means no guess.
     
     """
     mask = (1e-24 < Ks) & (Ks < 1e24)
@@ -88,28 +75,28 @@ def solve_phase_fraction_Rashford_Rice_jit(zs, Ks, guess, za, zb):
     y1 = phase_fraction_objective_function(x1, negative_zs_K_minus_1, K_minus_1, za, zb)
     if y0 >= 0.: return 0. # Root at or below lower bound
     if y1 <= 0.: return 1. # Root at or above upper bound
-    x = guess if x0 < guess < x1 else 0.5 * (x0 + x1)
-    for i in range(100):
-        denominator = 1. + x * K_minus_1
-        y = (negative_zs_K_minus_1 / denominator).sum()
-        dy = (zs * K_minus_1 * K_minus_1 / (denominator * denominator)).sum()
-        if za > 0.:
-            y -= za / x
-            dy += za / (x * x)
-        if zb > 0.:
-            y += zb / (1. - x)
-            dy += zb / ((1. - x) * (1. - x))
+    args = (negative_zs_K_minus_1, K_minus_1, za, zb)
+    df0 = -y0
+    x = flx.utils.bisect(x0, x1) if (guess is None or not x0 < guess < x1) else guess
+    y = phase_fraction_objective_function(x, *args)
+    for i in range(200):
         if y > 0.:
+            y2 = y1
+            x2 = x1
             x1 = x
+            y1 = y
         elif y < 0.:
+            y2 = y0
+            x2 = x0
             x0 = x
+            y0 = y
+            df0 = -y
         else:
             return x
-        dx = y / dy if dy > 0. else 0.
-        x_new = x - dx
-        if not (x0 < x_new < x1): x_new = 0.5 * (x0 + x1) # Bisection
-        if abs(x_new - x) < 1e-15 or x1 - x0 < 1e-15: return x_new
-        x = x_new
+        dx = x1 - x0
+        if abs(dx) < 1e-15: return x
+        x = flx.utils.IQ_iter(y0, y1, y2, x0, x1, x2, dx, df0, x)
+        y = phase_fraction_objective_function(x, *args)
     return x
 
 @njit(cache=True)

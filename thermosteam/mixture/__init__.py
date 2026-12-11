@@ -35,6 +35,7 @@ from .mixing_rules import (
     SurfaceTensionMixtureModel,
 )
 from .._chemicals import Chemical, CompiledChemicals, chemical_data_array
+from ..equilibrium.poyinting_correction_factors import MockPoyintingCorrectionFactors
 
 __all__ = ('Mixture', 'IdealMixture', 'GibbsExcessMixture')
 
@@ -628,6 +629,10 @@ class GibbsExcessMixture(Mixture):
         Relative permitivity mixture model [-]
     MWs : 1d array[float]
         Component molecular weights [g/mol].
+    PCF : type[:class:`~thermosteam.equilibrium.poyinting_correction_factors.PoyintingCorrectionFactors`], optional
+        Poyinting correction factor model, which also gives the pressure
+        correction to liquid enthalpy, entropy, and heat capacity.
+        Defaults to no correction.
 
     Examples
     --------
@@ -647,16 +652,17 @@ class GibbsExcessMixture(Mixture):
     """
     __slots__ = (
         'chemicals', 'Gamma', 'Cn_ideal', 'H_ideal', 'S_ideal',
-        'mu', 'V', 'kappa', 'Hvap', 'sigma', 'epsilon', 'MWs',
+        'mu', 'V', 'kappa', 'Hvap', 'sigma', 'epsilon', 'MWs', 'PCF',
     )
 
     #: Phases that account for excess energies of mixing.
     liquid_phases = frozenset(['l', 'L'])
 
     def __init__(self, chemicals, Gamma, Cn_ideal, H_ideal, S_ideal,
-                 mu, V, kappa, Hvap, sigma, epsilon, MWs):
+                 mu, V, kappa, Hvap, sigma, epsilon, MWs, PCF=MockPoyintingCorrectionFactors):
         self.chemicals = tuple(chemicals)
         self.Gamma = Gamma
+        self.PCF = PCF
         self.Cn_ideal = Cn_ideal
         self.H_ideal = H_ideal
         self.S_ideal = S_ideal
@@ -669,7 +675,7 @@ class GibbsExcessMixture(Mixture):
         self.MWs = MWs
 
     @classmethod
-    def from_chemicals(cls, chemicals, Gamma, cache=True):
+    def from_chemicals(cls, chemicals, Gamma, cache=True, PCF=MockPoyintingCorrectionFactors):
         """
         Create a GibbsExcessMixture object from chemical objects.
 
@@ -681,6 +687,8 @@ class GibbsExcessMixture(Mixture):
             Activity coefficient model.
         cache : optional
             Whether or not to use cached chemicals and cache new chemicals. Defaults to True.
+        PCF : type[PoyintingCorrectionFactors], optional
+            Poyinting correction factor model. Defaults to no correction.
 
         """
         isa = isinstance
@@ -702,7 +710,7 @@ class GibbsExcessMixture(Mixture):
         sigma = SurfaceTensionMixtureModel([getfield(i, 'sigma') for i in chemicals], V.models, IDs)
         epsilon = SinglePhaseIdealTMixtureModel([getfield(i, 'epsilon') for i in chemicals], 'epsilon')
         return cls(chemicals, Gamma, Cn_ideal, H_ideal, S_ideal,
-                   mu, V, kappa, Hvap, sigma, epsilon, MWs)
+                   mu, V, kappa, Hvap, sigma, epsilon, MWs, PCF)
 
     def _lngammas(self, gamma, x, T, P):
         return np.log(gamma.f(x, T, *gamma.args, P=P))
@@ -796,7 +804,7 @@ class GibbsExcessMixture(Mixture):
         H = self.H_ideal(phase, mol, T, P)
         if phase in self.liquid_phases:
             if mol.__class__ is not SparseVector: mol = SparseVector(mol)
-            H += self._HE(mol, T, P)
+            H += self._HE(mol, T, P) + self.PCF.H(self, mol, T, P)
         return H
 
     def S(self, phase, mol, T, P):
@@ -804,13 +812,15 @@ class GibbsExcessMixture(Mixture):
         S = self.S_ideal(phase, mol, T, P)
         if phase in self.liquid_phases:
             if mol.__class__ is not SparseVector: mol = SparseVector(mol)
-            S += self._SE(mol, T, P)
+            S += self._SE(mol, T, P) + self.PCF.S(self, mol, T, P)
         return S
 
     def Cn(self, phase, mol, T, P=101325):
         """Return molar isobaric heat capacity [J/mol/K]."""
         Cn = self.Cn_ideal(phase, mol, T, P)
-        if phase in self.liquid_phases: Cn += self.CnE(mol, T, P)
+        if phase in self.liquid_phases:
+            if mol.__class__ is not SparseVector: mol = SparseVector(mol)
+            Cn += self.CnE(mol, T, P) + self.PCF.Cn(self, mol, T, P)
         return Cn
 
     def __repr__(self):

@@ -70,13 +70,16 @@ def solve_equilibrium_composition(x_guess, x_g, T, P, g, g_args): # x = x_g / g(
     # Multiple starting points may be needed to find the true solution
     args = (x_g, T, P, g, g_args)
     N = x_guess.size
-    guesses = (x_guess, 1. - x_guess, *(1e-3 + (1. - 1e-3 * N) * np.eye(N)))
+    x = x_guess.copy()
+    x[x < 1e-32] = 1e-32
+    x = fn.normalize(x)
+    x_inv = (1. - x)
+    x_inv /= x_inv.sum()
+    guesses = (x,  x_inv, *(1e-3 + (1. - 1e-3 * N) * np.eye(N)))
     best_residual = np.inf
     for guess in guesses:
+        x = guess
         # Successive substitution (accelerated)
-        x = guess.copy()
-        x[x < 1e-32] = 1e-32
-        x = fn.normalize(x)
         g_values = flx.wegstein(
             g_iter, g(x, T, *g_args, P=P), 1e-12, args=args, checkiter=False,
             checkconvergence=False, convergenceiter=3, maxiter=maxiter

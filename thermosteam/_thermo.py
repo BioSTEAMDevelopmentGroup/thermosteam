@@ -24,7 +24,9 @@ def name(txt):
     return txt.lower().translate(no_space_txt).replace('modified', 'm')
 
 activity_dct = {
-    name('ideal'): eq.IdealActivityCoefficients,
+    name('Ideal'): eq.IdealActivityCoefficients,
+    name('Ideal gas'): eq.IdealActivityCoefficients,
+    name('IG'): eq.IdealActivityCoefficients,
     name('UNIFAC'): eq.UNIFACActivityCoefficients,
     name('Dortmund-UNIFAC'): eq.ModifiedUNIFACActivityCoefficients,
     name('mUNIFAC'): eq.ModifiedUNIFACActivityCoefficients,
@@ -32,21 +34,27 @@ activity_dct = {
     name('mUNIFAC2'): eq.ModifiedUNIFAC2ActivityCoefficients,
 }
 fugacity_dct = {
+    name('Ideal'): eq.IdealFugacityCoefficients,
     name('Ideal gas'): eq.IdealFugacityCoefficients,
+    name('IG'): eq.IdealFugacityCoefficients,
     name('Peng Robinson'): eq.PR78FugacityCoefficients,
     name('PR'): eq.PR78FugacityCoefficients,
     name('Soave-Redlich-Kwong'): eq.SRKFugacityCoefficients,
     name('SRK'): eq.SRKFugacityCoefficients,
 }
 mixture_dct = {
+    name('Ideal'): IdealMixture,
     name('Ideal gas'): IdealMixture,
+    name('IG'): IdealMixture,
     name('Peng Robinson'): PR78Mixture,
     name('PR'): PR78Mixture,
     name('Soave-Redlich-Kwong'): SRKMixture,
     name('SRK'): SRKMixture,
 }
 eos_activity_dct = { # Corresponding activity coefficients by EOS
+    name('Ideal'): eq.IdealActivityCoefficients,
     name('Ideal gas'): eq.IdealActivityCoefficients,
+    name('IG'): eq.IdealActivityCoefficients,
     name('Peng Robinson'): eq.PR78ActivityCoefficients,
     name('PR'): eq.PR78ActivityCoefficients,
     name('Soave-Redlich-Kwong'): eq.SRKActivityCoefficients,
@@ -211,7 +219,7 @@ class Thermo:
             if Gamma is None:
                 if group in activity_dct:
                     Gamma = activity_dct[group]
-                    if mixture is None: mixture = GibbsExcessMixture.from_chemicals(chemicals, Gamma)
+                    if mixture is None: mixture = GibbsExcessMixture.from_chemicals(chemicals, Gamma, PCF=PCF)
                 else: # Activity coefficients corresponding to the EOS
                     Gamma = eos_activity_dct[eos]
             if mixture is None: 
@@ -265,7 +273,7 @@ class Thermo:
             eos_chemicals = [i for i in self.mixture.eos_chemicals if i in chemicals]
             mixture = self.mixture.from_chemicals(chemicals, eos_chemicals)
         elif isa(self.mixture, GibbsExcessMixture):
-            mixture = self.mixture.from_chemicals(chemicals, self.mixture.Gamma)
+            mixture = self.mixture.from_chemicals(chemicals, self.mixture.Gamma, PCF=self.mixture.PCF)
         else:
             mixture = self.mixture.from_chemicals(chemicals)
         cls = self.__class__
