@@ -507,18 +507,138 @@ def test_vle_with_eos():
         s.vle(V=0.5, T=355.)
         assert 5e4 < s.P < 2e5
         check_mass_balance(s, mol)
-    s = tmo.Stream(None, Water=1., Ethanol=1.)
-    s.vle.method = 'shgo'
-    with pytest.raises(NotImplementedError):
-        s.vle(T=350., P=101325.)
 
-def test_vle_shgo():
+def check_vle_inside_out(flows, P, V, rtol=1e-5):
+    # All specifications must give the same result with the 
+    # inside-out algorithm (the default) as with sequential substitution
+    assert eq.VLE.default_method == 'inside-out'
+    reference = tmo.Stream(None, **flows, P=P)
+    reference.vle.method = 'sequential substitution'
+    reference.vle(V=V, P=P)
+    T = reference.T
+    H = reference.H
+    S = reference.S
+    vapor_mol = reference.imol['g']
+    mol = reference.mol.copy()
+    for specifications in (
+            dict(T=T, P=P), dict(V=V, P=P), dict(V=V, T=T),
+            dict(H=H, P=P), dict(S=S, P=P), dict(H=H, T=T), dict(S=S, T=T),
+            dict(V=V, H=H),
+        ):
+        s = tmo.Stream(None, **flows, P=P)
+        assert s.vle.method == 'inside-out'
+        s.vle(**specifications)
+        err_msg = str(specifications)
+        assert_allclose(s.T, T, rtol=rtol, err_msg=err_msg)
+        assert_allclose(s.P, P, rtol=rtol, err_msg=err_msg)
+        assert_allclose(s.imol['g'], vapor_mol, rtol=100 * rtol, atol=1e-6 * mol.sum(), err_msg=err_msg)
+        assert_allclose(s.H, H, rtol=rtol, atol=1e-6 * mol.sum(), err_msg=err_msg)
+        assert_allclose(s.S, S, rtol=rtol, err_msg=err_msg)
+        check_phase_fractions(s)
+        check_mass_balance(s, mol)
+
+def test_vle_inside_out():
+    # Activity coefficient models
+    tmo.settings.set_thermo(['Water', 'Ethanol', 'Methanol', 'Propanol'], cache=True)
+    flows = dict(Water=304., Ethanol=30., Methanol=40., Propanol=1.)
+    for V in (0.1, 0.5, 0.9): check_vle_inside_out(flows, 101325., V)
+    
+    # Chemicals that do not partition
+    O2 = tmo.Chemical('O2', phase='g')
+    Glucose = tmo.Chemical('Glucose', phase='l', default=True)
+    tmo.settings.set_thermo(['Water', 'Ethanol', O2, Glucose], cache=True)
+    flows = dict(Water=10., Ethanol=2., O2=1., Glucose=1.)
+    check_vle_inside_out(flows, 101325., 0.5)
+    
+    # Wide-boiling mixture
+    tmo.settings.set_thermo(['Butane', 'Decane'], cache=True)
+    flows = dict(Butane=50., Decane=50.)
+    check_vle_inside_out(flows, 689300., 0.4)
+    
+    # Equations of state (with energy departures)
+    tmo.settings.set_thermo(tmo.Thermo(['Hexane', 'Heptane'], cache=True, pkg='PR'))
+    flows = dict(Hexane=50., Heptane=50.)
+    check_vle_inside_out(flows, 101325., 0.5)
+    
+    # Only the inside-out algorithm solves both temperature and pressure
     tmo.settings.set_thermo(['Water', 'Ethanol'], cache=True)
     s = tmo.Stream(None, Water=1., Ethanol=1.)
-    s.vle.method = 'shgo'
-    s.vle(T=353., P=101325.)
-    check_phase_fractions(s)
-    check_mass_balance(s, np.array([1., 1.]))
+    s.vle.method = 'sequential substitution'
+    with pytest.raises(NotImplementedError):
+        s.vle(V=0.5, H=s.H)
+
+def test_inside_out_jacobians():
+    # Analytical Jacobians of the inner loops must match numerical derivatives
+    from scipy.optimize._numdiff import approx_derivative
+    from thermosteam.equilibrium import inside_out as io
+    rng = np.random.default_rng(0)
+    Tref = 350.
+    Pref = 2e5
+    Tk = 352.
+    Pk = 2.1e5
+    T = 345.
+    P = 1.8e5
+    for z_light, z_heavy, entropy in [
+            (0., 0., False), (0., 0., True), (0.04, 0., False), 
+            (0., 0.07, True), (0.04, 0.07, False), (0.04, 0.07, True)
+        ]:
+        N = 4
+        z = rng.random(N)
+        z *= (1. - z_light - z_heavy) / z.sum()
+        u = rng.normal(0., 1.5, N)
+        A = 0.2
+        B = -4500.
+        Bp = -0.95
+        V = z_light + 0.37 * (1. - z_light - z_heavy)
+        # Simple model of energies (the balance is satisfied near V)
+        C = -1. if entropy else -300.
+        D = 0.01
+        Dp = 0.02
+        E = -100. if entropy else -3e4
+        F = 0.2
+        Fp = 1.
+        b = 0.3 if entropy else 90.
+        a = - (V - z_light) * C - (1. - z_heavy - V) * E + b * (Tref - Tk)
+        g = -8. if entropy else 0.3
+        scale = abs(E - C)
+        K_args = (z, z_light, z_heavy, u, A, B, Bp, Tref, Pref)
+        energy_args = (*K_args, a, b, g, Tk, Pk, C, D, Dp, E, F, Fp)
+        for T_varies in (True, False):
+            x = np.array([np.log(T if T_varies else P)])
+            args = (T_varies, T, P, V, *K_args)
+            assert_allclose(
+                io.vapor_fraction_jacobian(x, *args),
+                np.atleast_2d(approx_derivative(io.vapor_fraction_residual, x, args=args, method='3-point')),
+                rtol=1e-5,
+            )
+            x = np.array([np.log(Tref if T_varies else Pref)])
+            args = (T_varies, Tref, Pref, *energy_args)
+            assert_allclose(
+                io.energy_balance_jacobian(x, *args),
+                np.atleast_2d(approx_derivative(io.energy_balance_residual, x, args=args, method='3-point')),
+                rtol=1e-5,
+            )
+        x = np.log([T, P])
+        args = (V, *energy_args, scale)
+        assert_allclose(
+            io.vapor_fraction_energy_balance_jacobian(x, *args),
+            approx_derivative(io.vapor_fraction_energy_balance_residuals, x, args=args, method='3-point'),
+            rtol=1e-5,
+        )
+
+def test_liquid_entropy_round_off():
+    # Entropy specifications cannot converge with round-off errors in 
+    # entropies; the integral of liquid heat capacities over temperature
+    # (a polynomial of high degree) must be smooth and accurate
+    for ID, integral in [('Water', 22.2343066), ('Dodecane', 119.494518)]:
+        chemical = tmo.Chemical(ID, cache=True)
+        Cn = chemical.Cn.l
+        T = 400.
+        assert_allclose(Cn.T_dependent_property_integral_over_T(298.15, T), integral, rtol=1e-9)
+        S = np.array([chemical.S('l', T * (1. + 1e-12 * i), 101325.) for i in range(-20, 21)])
+        dS = np.diff(S)
+        dS_expected = Cn(T) * 1e-12 # Cn / T * dT
+        assert_allclose(dS, dS_expected, rtol=0.5)
 
 # %% LLE
 
@@ -726,7 +846,9 @@ if __name__ == '__main__':
     test_vle_multicomponent()
     test_vle_object()
     test_vle_with_eos()
-    test_vle_shgo()
+    test_vle_inside_out()
+    test_inside_out_jacobians()
+    test_liquid_entropy_round_off()
     test_lle()
     test_lle_differential_evolution()
     test_lle_miscible()

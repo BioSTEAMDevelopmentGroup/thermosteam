@@ -289,6 +289,7 @@ class BubblePoint:
         if T <= 0: raise InfeasibleRegion('negative temperature')
         dz[:] = liquid_conversion(z, T, P, 'l')
         x[:] = z + dz
+        x[x <= 0.] = 1e-64 # Reactions cannot leave a negative amount
         x /= x.sum()
         Psats = np.array([i(T) for i in self.Psats], dtype=float)
         y_phi =  (x / P
@@ -306,6 +307,7 @@ class BubblePoint:
         if P <= 0: raise InfeasibleRegion('negative pressure')
         dz[:] = liquid_conversion(z, T, P, 'l')
         x[:] = z + dz
+        x[x <= 0.] = 1e-64 # Reactions cannot leave a negative amount
         x /= x.sum()
         z_Psat_gamma = x * Psats * self.gamma(x, T, P)
         y_phi = z_Psat_gamma * self.pcf(T, P, Psats) / P

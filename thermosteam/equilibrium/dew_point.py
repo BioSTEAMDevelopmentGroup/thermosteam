@@ -172,6 +172,7 @@ class DewPoint:
         if T <= 0: raise InfeasibleRegion('negative temperature')
         dz[:] = gas_conversion(z, T, P, 'g')
         y[:] = z + dz
+        y[y <= 0.] = 1e-64 # Reactions cannot leave a negative amount
         y /= y.sum()
         Psats = np.array([i(T) for i in self.Psats])
         Psats[Psats < 1e-16] = 1e-16 # Prevent floating point error
@@ -203,6 +204,7 @@ class DewPoint:
         if P <= 0: raise InfeasibleRegion('negative pressure')
         dz[:] = gas_conversion(z, T, P, 'g')
         y[:] = z + dz
+        y[y <= 0.] = 1e-64 # Reactions cannot leave a negative amount
         y /= y.sum()
         x_gamma = y / Psats * P * self.phi_g(y, T, P) / self.pcf(T, P, Psats)
         x[:] = self._solve_x(x_gamma, T, P, x)
@@ -254,6 +256,11 @@ class DewPoint:
                                   self.T_tol, 5e-12, args,
                                   maxiter=self.maxiter,
                                   checkiter=False)
+            # The secant method is not bounded and may converge to a root
+            # outside the domain of vapor-liquid equilibrium (e.g., with an
+            # equation of state, above the critical temperature of all chemicals)
+            if not self.Tmin <= T <= self.Tmax:
+                raise RuntimeError('dew point temperature is out of bounds')
         except (RuntimeError, InfeasibleRegion, FloatingPointError):
             Tmin = max(self.Tmin_factor * T_guess0, self.Tmin)
             Tmax = min(self.Tmax_factor * T_guess0, self.Tmax)

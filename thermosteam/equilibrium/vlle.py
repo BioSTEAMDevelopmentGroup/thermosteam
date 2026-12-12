@@ -382,7 +382,7 @@ class VLLE(Equilibrium, phases='Llg'):
         # VLE with extract
         try:
             self.vle_L._setup()
-            self.vle_L._solve_TP(T=T, P=P)
+            self.vle_L._set_TP_ss(T, P, None, None)
         except:
             self.vle_L(T=T, P=P)
         y = g_mol[indices]
@@ -402,7 +402,7 @@ class VLLE(Equilibrium, phases='Llg'):
         # VLE with raffinate
         try:
             self.vle_l._setup()
-            self.vle_l._solve_TP(T=T, P=P)
+            self.vle_l._set_TP_ss(T, P, None, None)
         except:
             self.vle_l(T=T, P=P)
         y = g_mol[indices]

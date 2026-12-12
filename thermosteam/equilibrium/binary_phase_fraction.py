@@ -60,9 +60,9 @@ def solve_phase_fraction_Rashford_Rice(zs, Ks, guess=None, za=0, zb=0):
     numerically solving the Rashford Rice equation.
     
     """
-    mask = (1e-24 < Ks) & (Ks < 1e24)
-    za += zs[Ks >= 1e24].sum()
-    zb += zs[Ks <= 1e-24].sum()
+    mask = (1e-64 < Ks) & (Ks < 1e64)
+    za += zs[Ks >= 1e64].sum()
+    zb += zs[Ks <= 1e-64].sum()
     Ks = Ks[mask]
     zs = zs[mask]
     if Ks.size == 0 or (Ks.max() <= (1.0 + 1e-9) and not za): return 0.

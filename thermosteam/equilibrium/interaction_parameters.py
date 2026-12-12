@@ -10,9 +10,13 @@ Binary interaction parameters (kij) of cubic equations of state (EOS).
 
 Peng-Robinson (PR) and Soave-Redlich-Kwong (SRK) interaction parameters are
 from ChemSep (DECHEMA parameters; Artistic License 2.0, see
-data/ChemSep_Artistic_license_2_0.txt). Missing PR interaction parameters are
+data/ChemSep_Artistic_license_2_0.txt). PR interaction parameters of polar 
+mixtures missing in ChemSep (e.g., ethanol and water) are from fits to 
+vapor-liquid equilibrium data [3]_. Other missing PR interaction parameters are
 estimated with the E-PPR78 group contribution method [2]_ using ChemSep's
 mapping of UNIFAC subgroups to PPR78 groups (data/chemsep_fac2ppr78.txt).
+If E-PPR78 groups are not available (e.g., alcohols), PR interaction 
+parameters are predicted from activity coefficients at infinite dilution [3]_.
 Missing SRK interaction parameters are estimated from PR interaction
 parameters using the PR2SRK relationship [1]_.
 
@@ -27,6 +31,9 @@ References
    Systems Containing Alkanes, Cycloalkanes, Aromatics, Alkenes, and Gases
    (N2, CO2, H2S, H2) with the PPR78 Equation of State. Ind. Eng. Chem. Res.
    2013, 52 (46), 16457-16490.
+.. [3] Lotfollahi, M. N.; Modarress, H.; Khodakarami, B. VLE Predictions of
+   Strongly Non-Ideal Binary Mixtures by Modifying Van Der Waals and
+   Orbey-Sandler Mixing Rules. Iran. J. Chem. Chem. Eng. 2007, 26 (3), 73-80.
 
 """
 import os
@@ -37,7 +44,7 @@ from thermo.eos import PR, SRK
 from thermo.group_contribution.ppr78 import PPR78_kij
 from chemicals.identifiers import sorted_CAS_key
 
-__all__ = ('PR2SRK_kij', 'PPR78_groups', 'PR_kij', 'SRK_kij',
+__all__ = ('PR2SRK_kij', 'PPR78_groups', 'infinite_dilution_PR_kij', 'PR_kij', 'SRK_kij',
            'PR_kijs', 'SRK_kijs', 'get_kijs')
 
 data_folder = os.path.join(os.path.dirname(__file__), 'data')
@@ -92,6 +99,18 @@ PPR78_molecules = {
     '7664-41-7': 35, # Ammonia
     '10024-97-2': 37, # Nitrous oxide
     '74-86-2': 38, # Acetylene
+}
+
+#: PR interaction parameters and the temperature [K] of the vapor-liquid
+#: equilibrium data they were fitted to, by CAS numbers (Table 1 in [3]_).
+literature_PR_kijs = {
+    ' '.join(sorted_CAS_key(key)): value for key, value in [
+        (('64-17-5', '7732-18-5'), (-0.096, 363.15)), # Ethanol and water
+        (('67-63-0', '7732-18-5'), (-0.180, 298.15)), # 2-Propanol and water
+        (('67-56-1', '67-64-1'), (-0.042, 298.15)), # Methanol and acetone
+        (('64-17-5', '142-82-5'), (0.017, 333.15)), # Ethanol and heptane
+        (('71-43-2', '71-23-8'), (0.057, 348.15)), # Benzene and 1-propanol
+    ]
 }
 
 #: Constants of the excess Gibbs energy at infinite pressure of cubic EOS
@@ -187,12 +206,81 @@ def PPR78_groups(chemical):
             groups[group] = groups.get(group, 0) + n * count
     return groups
 
+def infinite_dilution_PR_kij(chemical1, chemical2, T=T_default, P=101325.):
+    r"""
+    Return the PR binary interaction parameter of two chemicals predicted
+    from their activity coefficients at infinite dilution [3]_, or None if 
+    not available. Activity coefficients are estimated by the modified 
+    (Dortmund) UNIFAC 2.0 method, so both chemicals must have Dortmund groups. 
+    Both chemicals must also be liquids at the given temperature and pressure 
+    according to the PR EOS.
+    
+    For each chemical at infinite dilution in the other, the interaction 
+    parameter is solved from the liquid fugacity coefficients of the PR EOS 
+    with van der Waals one-fluid mixing rules:
+
+    .. math::
+
+        \ln \gamma_i^\infty = \ln \phi_i^\infty - \ln \phi_i
+    
+    The interaction parameter in [3]_ varies linearly with composition 
+    between these two values. The value at equimolar composition (their 
+    average) is returned.
+
+    Parameters
+    ----------
+    chemical1, chemical2 : :class:`~thermosteam.Chemical`
+    T : float, optional
+        Temperature [K]. Defaults to 298.15.
+    P : float, optional
+        Pressure [Pa]. Defaults to 101325.
+
+    Examples
+    --------
+    >>> import thermosteam as tmo
+    >>> from thermosteam.equilibrium import infinite_dilution_PR_kij
+    >>> Water, Ethanol = tmo.Chemicals(['Water', 'Ethanol'])
+    >>> # A fit to vapor-liquid equilibrium data at 363.15 K gives -0.096 [3]_
+    >>> round(infinite_dilution_PR_kij(Water, Ethanol, T=363.15), 4)
+    -0.1053
+
+    """
+    from .activity_coefficients import ModifiedUNIFAC2ActivityCoefficients
+    chemicals = (chemical1, chemical2)
+    if not (chemical1.Dortmund and chemical2.Dortmund): return None
+    eos = [PR(Tc=i.Tc, Pc=i.Pc, omega=i.omega, T=T, P=P) for i in chemicals]
+    if not (hasattr(eos[0], 'Z_l') and hasattr(eos[1], 'Z_l')): return None
+    gamma = ModifiedUNIFAC2ActivityCoefficients(chemicals)
+    RT = 8.31446261815324 * T
+    kij = 0.
+    for solvent, solute in ((0, 1), (1, 0)):
+        x = [0., 0.]
+        x[solvent] = 1.
+        lngamma = log(gamma(x, T)[solute]) # At infinite dilution
+        a = eos[solvent].a_alpha
+        b = eos[solvent].b
+        Z = eos[solvent].Z_l
+        a_solute = eos[solute].a_alpha
+        b_ratio = eos[solute].b / b
+        B = b * P / RT
+        # Coefficient of the attractive term of the log fugacity coefficient
+        C = a / (2. * sqrt(2.) * b * RT) * log((Z + (1. + sqrt(2.)) * B) / (Z + (1. - sqrt(2.)) * B))
+        # Log fugacity coefficient of the solute at infinite dilution:
+        # b_ratio * (Z - 1) - log(Z - B) - C * (2 * (1 - kij) * sqrt(a_solute / a) - b_ratio);
+        # it must be the log activity coefficient plus the log fugacity 
+        # coefficient of the pure solute, which gives the interaction parameter
+        lnphi = lngamma + log(eos[solute].phi_l)
+        kij += 1. - 0.5 * sqrt(a / a_solute) * (b_ratio + (b_ratio * (Z - 1.) - log(Z - B) - lnphi) / C)
+    return 0.5 * kij # At equimolar composition
+
 def PR_kij(chemical1, chemical2):
     """
     Return the PR binary interaction parameter of two chemicals and the
     temperature [K] it applies to, or None if not available. The interaction
     parameter is taken from ChemSep PR data (at the temperature of the data,
-    or 298.15 K if not available), or estimated with E-PPR78 (at 298.15 K).
+    or 298.15 K if not available), from fits to vapor-liquid equilibrium 
+    data in the literature, estimated with E-PPR78 (at 298.15 K), or 
+    predicted from activity coefficients at infinite dilution (at 298.15 K).
 
     Parameters
     ----------
@@ -204,6 +292,7 @@ def PR_kij(chemical1, chemical2):
     if key in PR_data:
         data = PR_data[key]
         return data['kij'], data['T'] or data['Tmin'] or T_default
+    if key in literature_PR_kijs: return literature_PR_kijs[key]
     groups1 = PPR78_groups(chemical1)
     groups2 = PPR78_groups(chemical2)
     if groups1 and groups2:
@@ -211,6 +300,8 @@ def PR_kij(chemical1, chemical2):
         kij = PPR78_kij(T_default, groups1, groups2, a.Tc, a.Pc, a.omega,
                         b.Tc, b.Pc, b.omega, version='extended', string=False)
         return kij, T_default
+    kij = infinite_dilution_PR_kij(chemical1, chemical2)
+    if kij is not None: return kij, T_default
 
 def SRK_kij(chemical1, chemical2):
     """

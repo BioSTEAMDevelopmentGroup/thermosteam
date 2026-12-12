@@ -72,6 +72,29 @@ def test_PR_vle_with_supercritical_gases():
     stream.vle(T=310, P=1e5)
     assert_allclose(stream.vapor_fraction, 0.9541, rtol=1e-3)
 
+def test_PR_vle_below_high_temperature_root():
+    # The Peng-Robinson equation of state has a root above all critical 
+    # temperatures (1007 K for this liquid), which neither the dew point nor
+    # a flash at a boilup ratio may return
+    IDs = ['Propane', 'Butane', 'Pentane']
+    P = 10e5
+    tmo.settings.set_thermo(tmo.Thermo(tmo.Chemicals(IDs, cache=False), pkg='PR'))
+    feed = tmo.Stream(None, Propane=30, Butane=40, Pentane=30, units='mol/s', P=P)
+    feed.vle(V=0, P=P)
+    ms = tmo.MultiStream(None, phases=('g', 'l'), thermo=feed.thermo)
+    ms.mix_from([feed])
+    ms.vle(P=P, B=0.5)
+    liquid = ms['l'].copy()
+    T_bubble = liquid.bubble_point_at_P().T
+    T_dew = liquid.dew_point_at_P().T
+    assert_allclose([T_bubble, T_dew], [345.784, 367.294], atol=0.01)
+    for method in ('inside-out', 'fixed-point'):
+        liquid = ms['l'].copy()
+        liquid.vle.method = method
+        liquid.vle(P=P, B=2.0)
+        assert_allclose(liquid.T, 361.313, atol=0.01, err_msg=method)
+
 if __name__ == '__main__':
     test_SRK_vs_PR_property_packages()
     test_PR_vle_with_supercritical_gases()
+    test_PR_vle_below_high_temperature_root()

@@ -15,6 +15,8 @@
 # https://github.com/CalebBell/chemicals/blob/master/LICENSE.txt for details.
 from thermo import TDependentProperty, VolumeSolid
 from warnings import warn
+from numpy.polynomial import chebyshev
+import numpy as np
 TDependentProperty.RAISE_PROPERTY_CALCULATION_ERROR = True
 
 # Remove cache from call
@@ -97,3 +99,57 @@ TDependentProperty._set_method = _set_method
 TDependentProperty.method = method
 TDependentProperty.set_model_priority = set_model_priority
 TDependentProperty.move_up_model_priority = move_up_model_priority
+# Numerically stable integral over temperature of stable polynomials
+
+# The analytical integral of f(T) / T for a polynomial (the `int_T_coeffs` 
+# and `int_T_log_coeff` of the thermo library) is the difference between 
+# terms that are many orders of magnitude larger than the integral itself 
+# (e.g., 1e13 J/mol/K for the liquid heat capacity of dodecane), which 
+# results in round-off errors of up to 1e-2 J/mol/K in entropies. Instead, 
+# f(T) / T is interpolated by a Chebyshev series over the valid temperature 
+# range of the polynomial and integrated term by term. The series converges 
+# geometrically because 1 / T is analytic over this range, and all of its 
+# coefficients are in the order of magnitude of f(T) / T.
+
+def stable_integral_over_T_coefficients(f, Tmin, Tmax, N):
+    """
+    Return the coefficients of the Chebyshev series for the integral of 
+    f(T) / T, where f is a polynomial of degree N - 1 that is valid from 
+    Tmin to Tmax.
+    
+    """
+    offset = 0.5 * (Tmax + Tmin)
+    scale = 0.5 * (Tmax - Tmin)
+    # The coefficients of the series for 1 / T decrease by this ratio
+    ratio = offset / scale
+    ratio += np.sqrt(ratio * ratio - 1.)
+    degree = N + min(int(np.ceil(40. / np.log(ratio))), 200)
+    coefficients = chebyshev.chebinterpolate(
+        lambda x: np.array([f(i) / i for i in offset + scale * x]), degree
+    )
+    return scale * chebyshev.chebint(coefficients), offset, scale
+
+def calculate_integral_over_T(self, T1, T2, method):
+    if method in self.correlations:
+        call, kwargs, model, extra = self.correlations[method]
+        if model == 'stable_polynomial':
+            try:
+                coefficients, orders, offset, scale = extra['stable_int_T']
+            except KeyError:
+                Tmin, Tmax = self.T_limits[method]
+                coefficients, offset, scale = stable_integral_over_T_coefficients(
+                    lambda T: self.calculate(T, method), Tmin, Tmax, len(kwargs['coeffs'])
+                )
+                orders = np.arange(coefficients.size, dtype=float)
+                extra['stable_int_T'] = (coefficients, orders, offset, scale)
+            x1 = (T1 - offset) / scale
+            x2 = (T2 - offset) / scale
+            if -1. <= x1 <= 1. and -1. <= x2 <= 1.:
+                # Chebyshev polynomials are evaluated as cos(n * arccos(x))
+                return (
+                    (np.cos(orders * np.arccos(x2)) - np.cos(orders * np.arccos(x1))) * coefficients
+                ).sum()
+    return thermo_calculate_integral_over_T(self, T1, T2, method)
+
+thermo_calculate_integral_over_T = TDependentProperty.calculate_integral_over_T
+TDependentProperty.calculate_integral_over_T = calculate_integral_over_T

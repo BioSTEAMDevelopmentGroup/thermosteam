@@ -13,7 +13,6 @@ import pytest
 import numpy as np
 import thermosteam as tmo
 from thermosteam import equilibrium as eq
-from thermo.interaction_parameters import IPDB
 from numpy.testing import assert_allclose
 
 # %% Utilities
@@ -37,7 +36,7 @@ def thermo_fugacity_coefficients(Phi, chemicals, x, T, P, phase):
     if Phi.chemsep_db is None:
         kijs = None
     else:
-        kijs = IPDB.get_ip_asymmetric_matrix(Phi.chemsep_db, [i.CAS for i in chemicals], 'kij')
+        kijs = eq.get_kijs(Phi.chemsep_db, chemicals) # Includes interaction parameters missing in ChemSep
     eos = Phi.EOS(
         T=T, P=P, zs=x, kijs=kijs,
         Tcs=[i.Tc for i in chemicals],
