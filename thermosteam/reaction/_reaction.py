@@ -55,6 +55,8 @@ def set_reaction_basis(rxn, basis):
             raise ValueError("basis must be either by 'wt' or by 'mol'")
         rxn._rescale()
         rxn._basis = basis
+        if rxn.rate is not None:
+            raise RuntimeError('cannot reset basis of reaction with a specified rate function')
 
 def as_material_array(material, basis, phases, chemicals):
     """
@@ -143,14 +145,15 @@ class Conversion:
     def set_chemicals(self, chemicals):
         self.index = self.reaction.chemicals.indices([i.ID for i in chemicals])
         
-    def __call__(self, material=None, T=None, P=None, phase=None):
+    def __call__(self, material=None, T=None, P=None, phase=None, scale=None):
+        if scale is not None: return self(material * scale, T, P, phase) / scale
         if self.reaction.rate is None:
             if self.index is None:
                 return self.reaction._conversion(material)
             else:
                 flow = SparseVector.from_size(self.reaction.chemicals.size)
                 flow[self.index] = material
-                return self.reaction._conversion(material)
+                return self.reaction._conversion(flow)
         else:
             if self.index is None:
                 with self.stream.temporary(material, T, P, phase) as stream:
@@ -1316,6 +1319,7 @@ class ReactionSet:
     reaction_chemicals = Reaction.reaction_chemicals
     __call__ = Reaction.__call__
     conversion = Reaction.conversion
+    conversion_handle = Reaction.conversion_handle
     all_reactants = Reaction.all_reactants
     
     def __init__(self, reactions, basis=None):

@@ -45,7 +45,7 @@ def jitdata(name_or_cls=None, /, py=False, **fields):
         raise TypeError('first argument must be a class or name')
     if not all_fields: raise ValueError('at least one field must be given')
     if cls is not None and '__init__' in cls.__dict__:
-        if py or os.environ.get("NUMBA_DISABLE_JIT"): 
+        if py or numba.config.DISABLE_JIT: 
             cls.class_type = mock_jitclass_attribute
             return cls
         return jitclass(cls, spec=[(i, as_numba_type(j)) for i, j in fields.items()])
@@ -61,7 +61,7 @@ def jitdata(name_or_cls=None, /, py=False, **fields):
         else:
             cls.__init__ = dct['__init__']
         # return cls
-        if py or os.environ.get("NUMBA_DISABLE_JIT"): 
+        if py or numba.config.DISABLE_JIT: 
             cls.class_type = mock_jitclass_attribute
             return cls
         return jitclass(cls, spec=[(i, as_numba_type(j)) for i, j in fields.items()])

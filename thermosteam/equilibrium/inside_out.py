@@ -105,7 +105,6 @@ References
 
 """
 import numpy as np
-import flexsolve as flx
 from numba import float64, types
 from ..utils import JitSignature
 
@@ -115,7 +114,6 @@ __all__ = (
     'vapor_fraction_jacobian',
     'energy_balance_flash',
     'energy_balance_error',
-    'solve_energy_balance',
     'vapor_fraction_energy_balance_residuals',
     'vapor_fraction_energy_balance_jacobian',
 )
@@ -303,38 +301,6 @@ def energy_balance_error(
         R, T_varies, T, P, z, z_light, z_heavy, u, A, B, Bp, Tref, Pref,
         a, b, g, Tk, Pk, C, D, Dp, E, Ei, F, Fp,
     )[4]
-
-@compiled_surrogate_flash_function(output='V, T, P, lnKb')
-def solve_energy_balance(
-        T_varies, T, P, z, z_light, z_heavy, u, A, B, Bp, Tref, Pref,
-        a, b, g, Tk, Pk, C, D, Dp, E, Ei, F, Fp,
-    ):
-    """
-    Return the vapor fraction, temperature, pressure, and log of the 
-    reference partition coefficient that solve the inner loop of the 
-    inside-out algorithm at specified energy and either pressure or 
-    temperature (types I and II).
-    
-    """
-    args = (T_varies, T, P, z, z_light, z_heavy, u, A, B, Bp, Tref, Pref,
-            a, b, g, Tk, Pk, C, D, Dp, E, Ei, F, Fp)
-    # R is 0 at the bubble point and 1 at the dew point; chemicals that 
-    # do not partition leave some vapor or liquid
-    Rmin = 1e-12 if z_light > 0. else 0.
-    Rmax = 1. - 1e-12 if z_heavy > 0. else 1.
-    error_min = energy_balance_error(Rmin, *args)
-    error_max = energy_balance_error(Rmax, *args)
-    if error_min * error_max > 0.:
-        # Without both phases, the feed is at its dew point if the energy 
-        # is below the specification and at its bubble point if above
-        R = Rmax if error_max < 0. else Rmin
-    else:
-        R = flx.IQ_interpolation(
-            energy_balance_error, Rmin, Rmax, error_min, error_max, 
-            0.5, 1e-15, 1e-14 * (abs(error_min) + abs(error_max)), args, 
-            100, False, False, False,
-        )
-    return energy_balance_flash(R, *args)[:4]
 
 # %% Inner loop at specified vapor fraction and energy
 

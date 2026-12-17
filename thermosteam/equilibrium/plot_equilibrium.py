@@ -341,7 +341,7 @@ def plot_vlle_phase_envelope(
     three_phase_point = None
     for x in np.linspace(0.05, 0.95, 19):
         bp = BP(composition(x), lle=True, **specification)
-        if bp.two_liquids:
+        if bp.has_lle:
             three_phase_point = bp
             break
     if three_phase_point is None:

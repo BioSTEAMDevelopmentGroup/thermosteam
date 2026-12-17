@@ -25,7 +25,7 @@ __all__ = (
 # %% Bubble point values container
 
 class BubblePointValues:
-    __slots__ = ('T', 'P', 'IDs', 'z', 'y', 'α', 'residual')
+    __slots__ = ('T', 'P', 'IDs', 'z', 'y', 'α', 'residual', 'has_lle')
     
     def __init__(self, T, P, IDs, z, y, α=None, residual=0.):
         self.residual = residual
@@ -34,7 +34,8 @@ class BubblePointValues:
         self.IDs = IDs
         self.z = z
         self.y = y
-        self.α = α
+        self.has_lle = α is not None and (z - α).sum() > 1e-12
+        self.α = α if self.has_lle else None
     
     @property
     def x(self): return self.z
@@ -43,45 +44,33 @@ class BubblePointValues:
     def K(self):
         return self.y / self.x
     
-    # Liquid-liquid equilibrium results (only available when lle=True). 
-    # α is the molar amount of liquid phase α and β = z - α is the 
-    # remaining liquid phase. If the liquid is a single phase, β is zero 
-    # and β-related properties are None.
-    @property
-    def two_liquids(self):
-        if self.α is None: return False
-        β = self.z - self.α
-        return β.sum() > 1e-12 * self.z.sum()
-    
     @property
     def xα(self):
-        return None if self.α is None else self.α / self.α.sum()
+        if self.has_lle: return self.α / self.α.sum()
     
     @property
     def xβ(self):
-        if not self.two_liquids: return None
-        β = self.β
-        return β / β.sum()
+        if self.has_lle: return self.β / self.β.sum()
     
     @property
     def β(self):
-        return None if self.α is None else self.z - self.α
+        if self.has_lle: return self.z - self.α
     
     @property
     def ϕ(self):
-        return None if self.α is None else self.α.sum() / self.z.sum()
+        if self.has_lle: return self.α.sum() / self.z.sum()
     
     @property
     def KL(self):
-        return None if not self.two_liquids else self.xα / self.xβ
+        if self.has_lle: return self.xα / self.xβ
     
     @property
     def Kα(self):
-        return None if self.α is None else self.y / self.xα
+        if self.has_lle: return self.y / self.xα
     
     @property
     def Kβ(self):
-        return None if not self.two_liquids else self.y / self.xβ
+        if self.has_lle: return self.y / self.xβ
     
     def __repr__(self):
         return f"{type(self).__name__}(T={self.T:.2f}, P={self.P:.0f}, IDs={self.IDs}, z={self.z}, y={self.y})"
@@ -285,9 +274,9 @@ class BubblePoint:
             y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
         return 1. - y.sum()
     
-    def _T_error_reactive_gamma(self, T, P, z, dz, y, x, liquid_conversion):
+    def _T_error_reactive_gamma(self, T, P, z, dz, y, x, liquid_conversion, scale):
         if T <= 0: raise InfeasibleRegion('negative temperature')
-        dz[:] = liquid_conversion(z, T, P, 'l')
+        dz[:] = liquid_conversion(z, T, P, 'l', scale)
         x[:] = z + dz
         x[x <= 0.] = 1e-64 # Reactions cannot leave a negative amount
         x /= x.sum()
@@ -303,9 +292,9 @@ class BubblePoint:
             y[:] = solve_equilibrium_composition(y, y_phi, T, P, phi_g, ())
         return 1. - y.sum()
     
-    def _P_error_reactive_gamma(self, P, T, Psats, z, dz, y, x, liquid_conversion):
+    def _P_error_reactive_gamma(self, P, T, Psats, z, dz, y, x, liquid_conversion, scale):
         if P <= 0: raise InfeasibleRegion('negative pressure')
-        dz[:] = liquid_conversion(z, T, P, 'l')
+        dz[:] = liquid_conversion(z, T, P, 'l', scale)
         x[:] = z + dz
         x[x <= 0.] = 1e-64 # Reactions cannot leave a negative amount
         x /= x.sum()
@@ -385,7 +374,7 @@ class BubblePoint:
         else:
             return BubblePointValues(T, P, self.IDs, z, *args, residual=self._residual)
     
-    def solve_Ty(self, z, P, liquid_conversion=None, lle=False, full=False):
+    def solve_Ty(self, z, P, liquid_conversion=None, lle=False, full=False, scale=None):
         """
         Bubble point at given composition and pressure.
 
@@ -482,7 +471,7 @@ class BubblePoint:
                 raise NotImplementedError('reactive phi-phi algorithm not implemented yet')
             else:
                 f = self._T_error_reactive_gamma
-                args = (P, z_norm, dz, y, x, liquid_conversion)
+                args = (P, z_norm, dz, y, x, liquid_conversion, scale)
             try:
                 T = flx.aitken_secant(f, T_guess, T_guess + 1e-3,
                                       self.T_tol, 5e-12, args,
@@ -497,7 +486,7 @@ class BubblePoint:
                                          maxiter=self.maxiter)
             return T, dz, fn.normalize(y), x
     
-    def solve_Py(self, z, T, liquid_conversion=None, lle=False, full=False):
+    def solve_Py(self, z, T, liquid_conversion=None, lle=False, full=False, scale=None):
         """
         Bubble point at given composition and temperature.
 
@@ -608,7 +597,7 @@ class BubblePoint:
                 dz = z_norm.copy()
                 z_Psat_gamma = z * Psats * self.gamma(z_norm, T, 101325)
                 P_guess, y = self._Py_ideal(z_Psat_gamma)
-                args = (T, Psats, z_norm, dz, y, x, liquid_conversion)
+                args = (T, Psats, z_norm, dz, y, x, liquid_conversion, scale)
             try:
                 P = flx.aitken_secant(f, P_guess, P_guess - 1, self.P_tol, 1e-9,
                                       args, checkiter=False, maxiter=self.maxiter)

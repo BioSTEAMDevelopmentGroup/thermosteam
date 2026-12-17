@@ -34,8 +34,10 @@ def reaction_rate(Da, L, x):
 
 def esterification(Da):
     def rate(stream):
-        L = stream.F_mol
-        return reaction_rate(Da, L, stream.mol / L) if L else 0.
+        # Flow rates of the liquid [kmol/hr]
+        liquid = stream.imol['AceticAcid', 'Ethanol', 'EthylAcetate', 'Water']
+        L = liquid.sum()
+        return reaction_rate(Da, L, liquid / L) if L else 0.
     return tmo.Reaction(
         'AceticAcid + Ethanol -> EthylAcetate + Water', 
         reactant='AceticAcid', rate=rate
@@ -123,6 +125,28 @@ def test_vle_with_reaction_without_products_in_feed(method):
     liquid = stream.imol['l']
     L = liquid.sum() / 100.
     assert_allclose(EthylAcetate / 100., reaction_rate(1., L, liquid / liquid.sum()), rtol=1e-3)
+
+@pytest.mark.parametrize('method', ['inside-out', 'sequential substitution'])
+def test_vle_with_reaction_and_noncondensable_gas(method):
+    # The reaction only acts on the liquid; a gas that remains as vapor
+    # must not count as part of the phases that react
+    O2 = tmo.Chemical('O2', phase='g')
+    tmo.settings.set_thermo(['AceticAcid', 'Ethanol', 'EthylAcetate', 'Water', O2], cache=True)
+    stream = tmo.Stream(None, AceticAcid=40., Ethanol=40., EthylAcetate=10., Water=10., O2=20.)
+    stream.vle.method = method
+    Da = 1.
+    stream.vle(T=345., P=101325., liquid_conversion=esterification(Da))
+    AceticAcid, Ethanol, EthylAcetate, Water, O2 = stream.mol
+    assert_allclose(O2, 20.)
+    assert_allclose(stream.imol['l', 'O2'], 0.)
+    assert_allclose(AceticAcid + EthylAcetate, 50.)
+    assert_allclose(Ethanol + EthylAcetate, 50.)
+    assert_allclose(Water, EthylAcetate)
+    # Reactor balance with the flow rate of the liquid [kmol/hr]
+    liquid = stream.imol['l', ('AceticAcid', 'Ethanol', 'EthylAcetate', 'Water')]
+    L = liquid.sum()
+    assert 10. < L < 90. # Both phases are present
+    assert_allclose((EthylAcetate - 10.) / 100., reaction_rate(Da, L / 100., liquid / L), rtol=1e-3)
 
 if __name__ == '__main__':
     pytest.main([__file__])

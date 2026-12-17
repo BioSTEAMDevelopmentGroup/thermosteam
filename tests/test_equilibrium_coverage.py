@@ -569,6 +569,8 @@ def test_vle_inside_out():
 
 def test_inside_out_jacobians():
     # Analytical Jacobians of the inner loops must match numerical derivatives
+    # (the inner loop at specified energy and either pressure or temperature 
+    # is solved by a bounded solver without a Jacobian)
     from scipy.optimize._numdiff import approx_derivative
     from thermosteam.equilibrium import inside_out as io
     rng = np.random.default_rng(0)
@@ -609,13 +611,6 @@ def test_inside_out_jacobians():
             assert_allclose(
                 io.vapor_fraction_jacobian(x, *args),
                 np.atleast_2d(approx_derivative(io.vapor_fraction_residual, x, args=args, method='3-point')),
-                rtol=1e-5,
-            )
-            x = np.array([np.log(Tref if T_varies else Pref)])
-            args = (T_varies, Tref, Pref, *energy_args)
-            assert_allclose(
-                io.energy_balance_jacobian(x, *args),
-                np.atleast_2d(approx_derivative(io.energy_balance_residual, x, args=args, method='3-point')),
                 rtol=1e-5,
             )
         x = np.log([T, P])

@@ -168,9 +168,9 @@ class DewPoint:
         x[:] = self._solve_x(x_gamma, T, P, x)
         return 1 - x.sum()
     
-    def _T_error_reactive_gamma(self, T, P, z, dz, y, x, gas_conversion):
+    def _T_error_reactive_gamma(self, T, P, z, dz, y, x, gas_conversion, scale):
         if T <= 0: raise InfeasibleRegion('negative temperature')
-        dz[:] = gas_conversion(z, T, P, 'g')
+        dz[:] = gas_conversion(z, T, P, 'g', scale)
         y[:] = z + dz
         y[y <= 0.] = 1e-64 # Reactions cannot leave a negative amount
         y /= y.sum()
@@ -200,9 +200,9 @@ class DewPoint:
         x[:] = self._solve_x(x_gamma, T, P, x)
         return 1 - x.sum()
     
-    def _P_error_reactive_gamma(self, P, T, Psats, z, dz, y, x, gas_conversion):
+    def _P_error_reactive_gamma(self, P, T, Psats, z, dz, y, x, gas_conversion, scale):
         if P <= 0: raise InfeasibleRegion('negative pressure')
-        dz[:] = gas_conversion(z, T, P, 'g')
+        dz[:] = gas_conversion(z, T, P, 'g', scale)
         y[:] = z + dz
         y[y <= 0.] = 1e-64 # Reactions cannot leave a negative amount
         y /= y.sum()
@@ -383,7 +383,7 @@ class DewPoint:
         else:
             return DewPointValues(T, P, self.IDs, z, *args, residual=self._residual)
     
-    def solve_Tx(self, z, P, gas_conversion=None, guess=None, lle=False):
+    def solve_Tx(self, z, P, gas_conversion=None, guess=None, lle=False, scale=None):
         """
         Dew point given composition and pressure.
 
@@ -452,7 +452,7 @@ class DewPoint:
             dz = z_norm.copy()
             zP = z * P
             T_guess, y = self._Tx_ideal(zP)
-            args = (P, z_norm, dz, y, x, gas_conversion)
+            args = (P, z_norm, dz, y, x, gas_conversion, scale)
             try:
                 T = flx.aitken_secant(f, T_guess, T_guess + 1e-3,
                                       self.T_tol, 5e-12, args,
@@ -466,7 +466,7 @@ class DewPoint:
                                          checkiter=False, checkbounds=False)
             return T, dz, fn.normalize(y), x
     
-    def solve_Px(self, z, T, gas_conversion=None, guess=None, lle=False):
+    def solve_Px(self, z, T, gas_conversion=None, guess=None, lle=False, scale=None):
         """
         Dew point given composition and temperature.
 
@@ -548,7 +548,7 @@ class DewPoint:
             Psats = np.array([i(T) for i in self.Psats], dtype=float)
             z_over_Psats = z / Psats
             P_guess, x = self._Px_ideal(z_over_Psats)
-            args = (T, Psats, z_norm, dz, y, x, gas_conversion)
+            args = (T, Psats, z_norm, dz, y, x, gas_conversion, scale)
             try:
                 P = flx.aitken_secant(f, P_guess, P_guess-1, self.P_tol, 1e-9,
                                       args, checkiter=False)

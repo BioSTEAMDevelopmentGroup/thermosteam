@@ -181,11 +181,20 @@ def solve_lle_phase(gamma, z, T, P, sample=None, activity_tol=1e-9, samples=None
     z_total = z.sum()
     z = z / z_total
     if samples is None: samples = None if sample is None else (sample,)
+    # A candidate may lead to liquids that are not at equilibrium; keep 
+    # the liquids with the closest activities and stop once they match.
+    solution = None
+    error = np.inf
     for y in lle_tangential_plane_analysis(gamma, z, T, P, samples):
-        solution = _solve_lle_from_candidate(gamma, z, y, T, P, activity_tol)
-        if solution is not None: break
-    else:
-        return z, 1.
+        candidate = _solve_lle_from_candidate(gamma, z, y, T, P, activity_tol)
+        if candidate is None: continue
+        x, y, phi = candidate
+        candidate_error = np.abs(x * gamma(x, T, P) - y * gamma(y, T, P)).max()
+        if candidate_error < error:
+            solution = candidate
+            error = candidate_error
+        if error <= activity_tol: break
+    if solution is None: return z, 1.
     x, y, phi = solution
     # Return the dominant phase for consistency
     ϕ = 1. - phi # Fraction of feed in phase x
@@ -219,7 +228,7 @@ def _lle_pseudo_equilibrium(gamma, z, x, y, phi, T, P):
 
 def _lle_successive_substitution(gamma, z, x, y, phi, T, P,
                                  maxiter=200, tol=1e-12):
-    # Successive substitution with Aitken acceleration on log(K),
+    # Successive substitution with Anderson acceleration on log(K),
     # where K = y / x = gamma(x) / gamma(y) and phi is the fraction of z in y.
     # If the iteration breaks down, the last valid guess is returned.
     # Raises NoEquilibrium only if the result is trivial.
@@ -239,9 +248,8 @@ def _lle_successive_substitution(gamma, z, x, y, phi, T, P,
         return np.log(gamma(x, T, P) / gamma(y, T, P))
 
     logK = np.log(gamma(x, T, P) / gamma(y, T, P))
-    logK = flx.aitken(update, logK, xtol=tol, rtol=0., maxiter=maxiter,
-                      checkiter=False, checkconvergence=False,
-                      convergenceiter=3)
+    logK = flx.anderson(update, logK, xtol=tol, rtol=0., maxiter=maxiter,
+                        checkiter=False, checkconvergence=False)
     update(logK)
     x, y, f = last
     if np.abs(x - y).sum() < 1e-6: raise NoEquilibrium('trivial solution')

@@ -37,6 +37,38 @@ def xy(x, Ks):
     y /= y.sum()
     return x, y
 
+def solve_energy_balance(
+        T_varies, T, P, z, z_light, z_heavy, u, A, B, Bp, Tref, Pref,
+        a, b, g, Tk, Pk, C, D, Dp, E, Ei, F, Fp,
+    ):
+    """
+    Return the vapor fraction, temperature, pressure, and log of the 
+    reference partition coefficient that solve the inner loop of the 
+    inside-out algorithm at specified energy and either pressure or 
+    temperature (types I and II).
+    
+    """
+    args = (T_varies, T, P, z, z_light, z_heavy, u, A, B, Bp, Tref, Pref,
+            a, b, g, Tk, Pk, C, D, Dp, E, Ei, F, Fp)
+    # The inner loop variable of Boston and Britt, R = Kb * V / (Kb * V + L),
+    # is 0 at the bubble point and 1 at the dew point; chemicals that do not 
+    # partition leave some vapor or liquid
+    Rmin = 1e-12 if z_light > 0. else 0.
+    Rmax = 1. - 1e-12 if z_heavy > 0. else 1.
+    error_min = io.energy_balance_error(Rmin, *args)
+    error_max = io.energy_balance_error(Rmax, *args)
+    if error_min * error_max > 0.:
+        # Without both phases, the feed is at its dew point if the energy 
+        # is below the specification and at its bubble point if above
+        R = Rmax if error_max < 0. else Rmin
+    else:
+        R = flx.IQ_interpolation(
+            io.energy_balance_error, Rmin, Rmax, error_min, error_max, 
+            0.5, 1e-15, 1e-14 * (abs(error_min) + abs(error_max)), args, 
+            100, False, False, False,
+        )
+    return io.energy_balance_flash(R, *args)[:4]
+
 def phase_stability_score(K, z, z_light=0, z_heavy=0, score_limit=1000):
     K = K.copy()
     K[K > score_limit] = score_limit
@@ -425,9 +457,12 @@ class VLE(Equilibrium, phases='lg'):
             else:
                 V = B / (1 + B)
         if gas_conversion or liquid_conversion:
-            if gas_conversion:
+            # A reaction is evaluated on a new stream; a conversion handle 
+            # already has the stream that its reaction is evaluated on 
+            # (e.g., the outlet of a unit that the reaction rate depends on).
+            if hasattr(gas_conversion, 'conversion_handle'):
                 gas_conversion = gas_conversion.conversion_handle(tmo.Stream(thermo=self.thermo))
-            if liquid_conversion:
+            if hasattr(liquid_conversion, 'conversion_handle'):
                 liquid_conversion = liquid_conversion.conversion_handle(tmo.Stream(thermo=self.thermo))
             if x is not None or y is not None:
                 raise ValueError(
@@ -705,7 +740,7 @@ class VLE(Equilibrium, phases='lg'):
         if self._N == 1: return self._set_TP_chemical(T, P)
         # Check if there is equilibrium
         if gas_conversion:
-            P_dew, dz_dew, x_dew, _ = self._dew_point.solve_Px(self._z, T, gas_conversion)
+            P_dew, dz_dew, x_dew, _ = self._dew_point.solve_Px(self._z, T, gas_conversion, scale=self._F_mol_vle)
             if P <= P_dew and not self._F_mol_heavy:
                 self._vapor_mol[self._index] = self._mol_vle + dz_dew * self._F_mol_vle
                 self._liquid_mol[self._index] = 0
@@ -718,7 +753,7 @@ class VLE(Equilibrium, phases='lg'):
                 return
             dz_dew = None
         if liquid_conversion:
-            P_bubble, dz_bubble, y_bubble, _ = self._bubble_point.solve_Py(self._z, T, liquid_conversion)
+            P_bubble, dz_bubble, y_bubble, _ = self._bubble_point.solve_Py(self._z, T, liquid_conversion, scale=self._F_mol_vle)
             if P >= P_bubble and not self._F_mol_light:
                 self._vapor_mol[self._index] = 0
                 self._liquid_mol[self._index] = self._mol_vle + dz_bubble * self._F_mol_vle
@@ -768,7 +803,7 @@ class VLE(Equilibrium, phases='lg'):
         if self._F_mol_light and V == 0.: V = 1e-3
         if V == 1:
             if gas_conversion:
-                P_dew, dz, y, x_dew = self._dew_point.solve_Px(self._z, T, gas_conversion)
+                P_dew, dz, y, x_dew = self._dew_point.solve_Px(self._z, T, gas_conversion, scale=self._F_mol_vle)
                 self._vapor_mol[self._index] = self._mol_vle + dz * self._F_mol_vle
             else:
                 P_dew, x_dew = self._dew_point.solve_Px(self._z, T)
@@ -778,7 +813,7 @@ class VLE(Equilibrium, phases='lg'):
             return x_dew
         elif V == 0:
             if liquid_conversion:
-                P_bubble, dz, y_bubble, x = self._bubble_point.solve_Py(self._z, T)
+                P_bubble, dz, y_bubble, x = self._bubble_point.solve_Py(self._z, T, liquid_conversion, scale=self._F_mol_vle)
                 self._liquid_mol[self._index] = self._mol_vle + dz * self._F_mol_vle
             else:
                 P_bubble, y_bubble = self._bubble_point.solve_Py(self._z, T)
@@ -788,16 +823,16 @@ class VLE(Equilibrium, phases='lg'):
             return y_bubble
         else:
             if liquid_conversion:
-                P_bubble, dz_bubble, y_bubble, _ = self._bubble_point.solve_Py(self._z, T, liquid_conversion)
+                P_bubble, dz_bubble, y_bubble, _ = self._bubble_point.solve_Py(self._z, T, liquid_conversion, scale=self._F_mol_vle)
             else:
                 P_bubble, y_bubble = self._bubble_point.solve_Py(self._z, T)
                 dz_bubble = None
             z_heavy = self._z_heavy
             if z_heavy: P_bubble = z_heavy * self._bubble_point.Pmax + (1 - z_heavy) * P_bubble
             if gas_conversion:
-                P_dew, dz_dew, y, x_dew = self._dew_point.solve_Px(self._z, T, gas_conversion)
+                P_dew, dz_dew, y, x_dew = self._dew_point.solve_Px(self._z, T, gas_conversion, scale=self._F_mol_vle)
             else:
-                P_dew, x_dew = self._dew_point.solve_Px(self._z, T, gas_conversion)
+                P_dew, x_dew = self._dew_point.solve_Px(self._z, T)
                 dz_dew = None
             self._refresh_K(V, y_bubble, x_dew, dz_bubble, dz_dew)
             z_light = self._z_light
@@ -886,7 +921,7 @@ class VLE(Equilibrium, phases='lg'):
             set_flows(self._vapor_mol, self._liquid_mol, self._index, v, mol)
             if liquid_conversion or gas_conversion:
                 self._H_hat = (
-                    self.mixture.xH(self._phase_data, T, P) + (self.chemicals.Hf * mol).sum()
+                    self.mixture.xH(self._phase_data, T, P) + (self.chemicals.Hf[self._index] * mol).sum()
                 ) / self._F_mass
             else:
                 self._H_hat = self.mixture.xH(self._phase_data, T, P) / self._F_mass
@@ -1024,7 +1059,7 @@ class VLE(Equilibrium, phases='lg'):
         if self._F_mol_light and V == 0.: V = 1e-3
         if V == 1 and not self._F_mol_heavy:
             if gas_conversion:
-                T_dew, dz, y, x_dew = self._dew_point.solve_Tx(self._z, P, gas_conversion)
+                T_dew, dz, y, x_dew = self._dew_point.solve_Tx(self._z, P, gas_conversion, scale=self._F_mol_vle)
                 self._vapor_mol[self._index] = self._mol_vle + dz * self._F_mol_vle
             else:
                 T_dew, x_dew = self._dew_point.solve_Tx(self._z, P)
@@ -1034,7 +1069,7 @@ class VLE(Equilibrium, phases='lg'):
             return x_dew
         elif V == 0 and not self._F_mol_light:
             if liquid_conversion:
-                T_bubble, dz, y_bubble, x = self._bubble_point.solve_Ty(self._z, P, liquid_conversion)
+                T_bubble, dz, y_bubble, x = self._bubble_point.solve_Ty(self._z, P, liquid_conversion, scale=self._F_mol_vle)
                 self._liquid_mol[self._index] = self._mol_vle + dz * self._F_mol_vle
             else:
                 T_bubble, y_bubble = self._bubble_point.solve_Ty(self._z, P)
@@ -1044,14 +1079,14 @@ class VLE(Equilibrium, phases='lg'):
             return y_bubble
         else:
             if liquid_conversion:
-                T_bubble, dz_bubble, y_bubble, _ = self._bubble_point.solve_Ty(self._z, P, liquid_conversion)
+                T_bubble, dz_bubble, y_bubble, _ = self._bubble_point.solve_Ty(self._z, P, liquid_conversion, scale=self._F_mol_vle)
             else:
                 T_bubble, y_bubble = self._bubble_point.solve_Ty(self._z, P)
                 dz_bubble = None
             z_light = self._z_light
             if z_light: T_bubble = z_light * self._bubble_point.Tmin + (1 - z_light) * T_bubble
             if gas_conversion:
-                T_dew, dz_dew, y, x_dew = self._dew_point.solve_Tx(self._z, P, gas_conversion)
+                T_dew, dz_dew, y, x_dew = self._dew_point.solve_Tx(self._z, P, gas_conversion, scale=self._F_mol_vle)
             else:
                 T_dew, x_dew = self._dew_point.solve_Tx(self._z, P)
                 dz_dew = None
@@ -1141,7 +1176,7 @@ class VLE(Equilibrium, phases='lg'):
             set_flows(vapor_mol, liquid_mol, index, v, mol)
             if liquid_conversion or gas_conversion:
                 self._H_hat = (
-                    self.mixture.xH(self._phase_data, T, P) + (self.chemicals.Hf * mol).sum(0)
+                    self.mixture.xH(self._phase_data, T, P) + (self.chemicals.Hf[self._index] * mol).sum(0)
                 ) / self._F_mass
             else:
                 self._H_hat = self.mixture.xH(self._phase_data, T, P) / self._F_mass
@@ -1292,7 +1327,7 @@ class VLE(Equilibrium, phases='lg'):
         
         # Check if subcooled liquid
         if liquid_conversion:
-            T_bubble, dz_bubble, y_bubble, x = self._bubble_point.solve_Ty(self._z, P, liquid_conversion)
+            T_bubble, dz_bubble, y_bubble, x = self._bubble_point.solve_Ty(self._z, P, liquid_conversion, scale=self._F_mol_vle)
             mol = self._mol_vle + dz_bubble * self._F_mol_vle
         else:
             T_bubble, y_bubble = self._bubble_point.solve_Ty(self._z, P)
@@ -1303,7 +1338,7 @@ class VLE(Equilibrium, phases='lg'):
         liquid_mol[index] = mol
         H_bubble = self.mixture.xH(self._phase_data, T_bubble, P)
         if liquid_conversion: 
-            Hf = (self.chemicals.Hf * mol).sum()
+            Hf = (self.chemicals.Hf[self._index] * mol).sum()
             H_bubble += Hf
         dH_bubble = H - H_bubble
         if dH_bubble <= 0:
@@ -1313,7 +1348,7 @@ class VLE(Equilibrium, phases='lg'):
         
         # Check if super heated vapor
         if gas_conversion:
-            T_dew, dz_dew, y, x_dew = self.dew_point.solve_Tx(self._z, P, gas_conversion)
+            T_dew, dz_dew, y, x_dew = self._dew_point.solve_Tx(self._z, P, gas_conversion, scale=self._F_mol_vle)
             mol = self._mol_vle + dz_dew
         else:
             T_dew, x_dew = self._dew_point.solve_Tx(self._z, P)
@@ -1328,7 +1363,7 @@ class VLE(Equilibrium, phases='lg'):
         liquid_mol[index] = 0
         H_dew = self.mixture.xH(self._phase_data, T_dew, P)
         if gas_conversion: 
-            Hf = (self.chemicals.Hf * mol).sum()
+            Hf = (self.chemicals.Hf[self._index] * mol).sum()
             H_dew += Hf
         dH_dew = H - H_dew
         if dH_dew >= 0:
@@ -1363,7 +1398,7 @@ class VLE(Equilibrium, phases='lg'):
             )
          
         if gas_conversion or liquid_conversion: 
-            H -= (self.chemicals.Hf * (self._mol_vle + self._dmol_vle)).sum()
+            H -= (self.chemicals.Hf[self._index] * (self._mol_vle + self._dmol_vle)).sum()
             
         # Make sure energy balance is correct by vaporizing a fraction
         # of the liquid or condensing a fraction of the vapor
@@ -1522,14 +1557,15 @@ class VLE(Equilibrium, phases='lg'):
         set_flows(self._vapor_mol, self._liquid_mol, self._index, self._v, self._mol_vle)
     
     def _refresh_K(self, V, y_bubble, x_dew, dz_bubble=None, dz_dew=None): # TODO: use reaction data here for better estimate
-        F_mol_vle = self._F_mol_vle
         L = (1 - V)
-        if dz_bubble is not None:
-            F_mol_vle = F_mol_vle - dz_bubble * L * F_mol_vle
-        if dz_dew is not None:
-            F_mol_vle = F_mol_vle - dz_dew * V * F_mol_vle
         if dz_dew is not None or dz_bubble is not None:
-            z = F_mol_vle / F_mol_vle.sum()
+            # Material after the reactions; the conversion at the bubble and 
+            # dew points (per mol of chemicals in equilibrium) scales with 
+            # the fraction of each phase
+            mol = self._mol_vle
+            if dz_bubble is not None: mol = mol + dz_bubble * (L * self._F_mol_vle)
+            if dz_dew is not None: mol = mol + dz_dew * (V * self._F_mol_vle)
+            z = mol / mol.sum()
         else:
             z = self._z_norm
         z = z + 1e-12 # A trace of every chemical prevents division by zero
@@ -1545,7 +1581,7 @@ class VLE(Equilibrium, phases='lg'):
         mol_vle = self._set_TP_ss(T, self._P, gas_conversion, liquid_conversion)
         H = self.mixture.xH(self._phase_data, T, self._P)
         if gas_conversion or liquid_conversion: 
-            H += (self.chemicals.Hf * mol_vle).sum()
+            H += (self.chemicals.Hf[self._index] * mol_vle).sum()
         self._H_hat = H / self._F_mass
         return self._H_hat - H_hat
     
@@ -1553,7 +1589,7 @@ class VLE(Equilibrium, phases='lg'):
         mol_vle = self._set_TP_ss(self._T, P, gas_conversion, liquid_conversion)
         H = self.mixture.xH(self._phase_data, self._T, P)
         if gas_conversion or liquid_conversion: 
-            H += (self.chemicals.Hf * mol_vle).sum()
+            H += (self.chemicals.Hf[self._index] * mol_vle).sum()
         self._H_hat = H / self._F_mass
         return self._H_hat - H_hat
     
@@ -1604,13 +1640,13 @@ class VLE(Equilibrium, phases='lg'):
             elif V > 1.: V = 1.
             V = binary.compute_phase_fraction_2N(z, Ks)
             if gas_conversion: 
-                z = z + gas_conversion(material=y * V, T=T, P=P, phase='g')
+                dz = gas_conversion(y * V, T, P, 'g', self._F_mol)
+                z = (z + dz) / (1. + dz.sum()) # With respect to all chemicals after the reaction
                 z[z <= 0] = 1e-64
-                z /= z.sum()
             if liquid_conversion:
-                z = z + liquid_conversion(material=x * (1 - V), T=T, P=P, phase='l')
+                dz = liquid_conversion(x * (1. - V), T, P, 'l', self._F_mol)
+                z = (z + dz) / (1. + dz.sum()) # With respect to all chemicals after the reaction
                 z[z <= 0] = 1e-64
-                z /= z.sum()
         Ks[Ks < 1e-64] = 1e-64
         xVlogK[n] = V = binary.compute_phase_fraction_2N(z, Ks)
         xVlogK[:n] = z/(1. + V * (Ks - 1.))
@@ -1637,13 +1673,13 @@ class VLE(Equilibrium, phases='lg'):
         elif V > 1.: V = 1.
         if gas_conversion or liquid_conversion:
             if gas_conversion: 
-                z = z + gas_conversion(material=y * V, T=T, P=P, phase='g')
+                dz = gas_conversion(y * (V - z_light), T, P, 'g', self._F_mol)
+                z = (z + dz) / (1. + dz.sum()) # With respect to all chemicals after the reaction
                 z[z <= 0] = 1e-64
-                z /= z.sum()
             if liquid_conversion:
-                z = z + liquid_conversion(material=x * (1 - V), T=T, P=P, phase='l')
+                dz = liquid_conversion(x * (1. - V - z_heavy), T, P, 'l', self._F_mol)
+                z = (z + dz) / (1. + dz.sum()) # With respect to all chemicals after the reaction
                 z[z <= 0] = 1e-64
-                z /= z.sum()
         Ks[Ks < 1e-64] = 1e-64
         xVlogK[n] = V = binary.solve_phase_fraction_Rashford_Rice(z, Ks, V, z_light, z_heavy)
         xVlogK[:n] = z / (1. + V * (Ks - 1.))
@@ -1667,13 +1703,13 @@ class VLE(Equilibrium, phases='lg'):
         if factor is not None: Ks[:] *= factor
         if gas_conversion or liquid_conversion:
             if gas_conversion: 
-                z = z + gas_conversion(material=y * V, T=T, P=P, phase='g')
+                dz = gas_conversion(y * (V - z_light), T, P, 'g', self._F_mol)
+                z = (z + dz) / (1. + dz.sum()) # With respect to all chemicals after the reaction
                 z[z <= 0] = 1e-64
-                z /= z.sum()
             if liquid_conversion:
-                z = z + liquid_conversion(material=x * (1 - V), T=T, P=P, phase='l')
+                dz = liquid_conversion(x * (1. - V - z_heavy), T, P, 'l', self._F_mol)
+                z = (z + dz) / (1. + dz.sum()) # With respect to all chemicals after the reaction
                 z[z <= 0] = 1e-64
-                z /= z.sum()
         self._z_reacted = z
         Ks[Ks < 1e-64] = 1e-64
         xlogK[:n] = z / (1. + V * (Ks - 1.))
@@ -1766,9 +1802,9 @@ class VLE(Equilibrium, phases='lg'):
         if gas_conversion or liquid_conversion:
             dmol_vle = 0
             if gas_conversion: 
-                dmol_vle += gas_conversion(material=y * V, T=T, P=P, phase='g')
+                dmol_vle += gas_conversion(y * (V - z_light), T, P, 'g', self._F_mol)
             if liquid_conversion:
-                dmol_vle += liquid_conversion(material=x * (1 - V), T=T, P=P, phase='l')
+                dmol_vle += liquid_conversion(x * (1. - V - z_heavy), T, P, 'l', self._F_mol)
             dmol_vle *= self._F_mol
             self._dmol_vle = dmol_vle
             self._dF_mol = dmol_vle.sum()
@@ -1791,9 +1827,9 @@ class VLE(Equilibrium, phases='lg'):
         if gas_conversion or liquid_conversion:
             dmol_vle = 0
             if gas_conversion: 
-                dmol_vle += gas_conversion(material=y * self._V, T=T, P=P, phase='g')
+                dmol_vle += gas_conversion(y * self._V, T, P, 'g', self._F_mol)
             if liquid_conversion:
-                dmol_vle += liquid_conversion(material=x * (1 - self._V), T=T, P=P, phase='l')
+                dmol_vle += liquid_conversion(x * (1. - self._V), T, P, 'l', self._F_mol)
             dmol_vle *= self._F_mol
             self._dmol_vle = dmol_vle
             self._dF_mol = dmol_vle.sum()
@@ -1997,8 +2033,8 @@ class VLE(Equilibrium, phases='lg'):
                 # The reaction models are only evaluated in the outer loop: 
                 # change in the feed given the vapor and the liquid
                 dz = np.zeros(z.size)
-                if gas_conversion: dz += gas_conversion(material=v, T=T, P=P, phase='g')
-                if liquid_conversion: dz += liquid_conversion(material=z - v, T=T, P=P, phase='l')
+                if gas_conversion: dz += gas_conversion(v, T, P, 'g', self._F_mol)
+                if liquid_conversion: dz += liquid_conversion(z - v, T, P, 'l', self._F_mol)
                 new_parameters = np.concatenate([new_parameters, dz])
             # Converges when calculated parameters match assumed parameters; Eq. (34) in [5]_
             error = np.abs(new_parameters - parameters).max()
@@ -2166,7 +2202,7 @@ class VLE(Equilibrium, phases='lg'):
             E = parameters[-1] * scale
             # The energy balance is solved for the variable of Boston and 
             # Britt, which gives the vapor fraction and temperature
-            V, T, _, lnKb = io.solve_energy_balance(
+            V, T, _, lnKb = solve_energy_balance(
                 True, T, P, z, z_light, z_heavy, u, A, B, 0., Tref, P,
                 a, b, 0., Tk, P, C, D, 0., E, Ei, F, 0.,
             )
@@ -2262,7 +2298,7 @@ class VLE(Equilibrium, phases='lg'):
             E = parameters[-1] * scale
             # The energy balance is solved for the variable of Boston and 
             # Britt, which gives the vapor fraction and pressure
-            V, _, P, lnKb = io.solve_energy_balance(
+            V, _, P, lnKb = solve_energy_balance(
                 False, T, P, z, z_light, z_heavy, u, A, 0., Bp, T, Pref,
                 a, 0., g, T, Pk, C, 0., Dp, E, Ei, 0., Fp,
             )
@@ -2295,11 +2331,11 @@ class VLE(Equilibrium, phases='lg'):
         nonzero = set(mol.nonzero_keys())
         if gas_conversion:
             nonzero.update(
-                gas_conversion.reaction.stoichiometry.nonzero_keys()
+                gas_conversion.reaction.reaction_indices()
             )
         if liquid_conversion:
             nonzero.update(
-                liquid_conversion.reaction.stoichiometry.nonzero_keys()
+                liquid_conversion.reaction.reaction_indices()
             )
         chemicals = self.chemicals
         index = chemicals.get_vle_indices(nonzero)
