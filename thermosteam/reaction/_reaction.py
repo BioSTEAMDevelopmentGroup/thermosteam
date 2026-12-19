@@ -41,22 +41,22 @@ def get_stoichiometric_string(stoichiometry, phases, chemicals):
 
 def set_reaction_basis(rxn, basis):
     if basis != rxn._basis:
+        if basis not in ('wt', 'mol'):
+            raise ValueError("basis must be either by 'wt' or by 'mol'")
+        if rxn.rate is not None:
+            raise RuntimeError('cannot reset basis of reaction with a specified rate function')
         if basis == 'wt':
             if isinstance(rxn, ReactionSet):
                 for i in rxn._stoichiometry: i *= rxn.MWs
             else:
                 rxn._stoichiometry *= rxn.MWs
-        elif basis == 'mol':
+        else:
             if isinstance(rxn, ReactionSet):
                 for i in rxn._stoichiometry: i /= rxn.MWs
             else:
                 rxn._stoichiometry /= rxn.MWs
-        else:
-            raise ValueError("basis must be either by 'wt' or by 'mol'")
         rxn._rescale()
         rxn._basis = basis
-        if rxn.rate is not None:
-            raise RuntimeError('cannot reset basis of reaction with a specified rate function')
 
 def as_material_array(material, basis, phases, chemicals):
     """
@@ -395,19 +395,24 @@ class Reaction:
         new = self.copy()
         if reactant is None:
             if new._phases:
-                _, reactants_index = new._stoichiometry.positive_index()
+                phase_indices, reactants_index = new._stoichiometry.positive_index()
                 N_reactants = len(reactants_index)
                 if N_reactants == 1:
-                    new._reactant_index = reactants_index[0]
+                    new._reactant_index = (phase_indices[0], reactants_index[0])
                 else:
                     raise ValueError('must pass reactant when multiple reactants are involved')
             else:
                 reactants_index, = new._stoichiometry.positive_index()
                 N_reactants = len(reactants_index)
                 if N_reactants == 1:
-                    self._reactant_index = reactants_index[0]
+                    new._reactant_index = reactants_index[0]
                 else:
                     raise ValueError('must pass reactant when multiple reactants are involved')
+        elif new._phases:
+            reactant_index = new.chemicals.index(reactant)
+            for phase_index, x in enumerate(new._stoichiometry[:, reactant_index]):
+                if x: break
+            new._reactant_index = (phase_index, reactant_index)
         else:
             new._reactant_index = new.chemicals.index(reactant)
         new.X = 1
@@ -529,7 +534,7 @@ class Reaction:
     def __isub__(self, rxn):
         if rxn == 0 or rxn is None or not rxn.has_reaction(): return self
         rxn = self._math_compatible_reaction(rxn, copy=False)
-        stoichiometry = self._stoichiometry*self.X + rxn._stoichiometry*rxn.X
+        stoichiometry = self._stoichiometry*self.X - rxn._stoichiometry*rxn.X
         self._stoichiometry = stoichiometry/-(stoichiometry[self._reactant_index])
         self.X = self.X - rxn.X
         return self
@@ -576,7 +581,7 @@ class Reaction:
                 if negative_values.sum() < -1e-12:
                     X_net = self.X_net()
                     for ID, X in X_net.items():
-                        if X > 1.: RuntimeError(f"conversion of '{ID}' is over 100%")
+                        if X > 1.: raise RuntimeError(f"conversion of '{ID}' is over 100%")
                     negative_index = values.negative_keys()
                     chemicals = self.chemicals.tuple
                     IDs = [chemicals[i].ID for i in negative_index]
@@ -822,8 +827,15 @@ class Reaction:
         X_net = {self.reactant: self.X}
         if indexer:
             chemicals = self.chemicals
-            data = chemicals.kwarray(X_net)
-            return ChemicalIndexer.from_data(data, None, chemicals, False)
+            phases = self._phases
+            if phases:
+                phases = [i[0] for i in X_net]
+                mi = MaterialIndexer(phases=phases, chemicals=chemicals)
+                for i, j in X_net.items(): mi[i] = j
+                return mi
+            else:
+                data = chemicals.kwarray(X_net)
+                return ChemicalIndexer.from_data(data, None, chemicals, False)
         else:
             return X_net
     
@@ -1014,25 +1026,38 @@ class Reaction:
         Make sure mass is not created or destroyed by varying the 
         reactant stoichiometric coefficient.
         """
+        phases = self.phases
         if variable:
-            index = self.chemicals.get_index(variable)
+            chem_index = self.chemicals.get_index(variable)
+            phase_index = None
+        elif phases:
+            phase_index, chem_index = self._reactant_index
         else:
-            index = self._reactant_index
+            chem_index = self._reactant_index
+            phase_index = None
         stoichiometry_by_wt = self._get_stoichiometry_by_wt()
-        if self.phases: 
-            stoichiometry_by_wt = stoichiometry_by_wt.sum(0)
-        def f(x):
-            stoichiometry_by_wt[index] = x
-            return stoichiometry_by_wt.sum()
-        
-        x = flx.aitken_secant(f, 1)
-        if self._basis == 'mol': 
-            x /= self.MWs[index]
-            if self.phases:
-                row = np.where(self._stoichiometry[:, index])
-                self._stoichiometry[row, index] = x
-            else:
-                self._stoichiometry[index] = x 
+        if phases:
+            if phase_index is None:
+                row, = np.where(self._stoichiometry[:, chem_index])
+                if row.size == 0:
+                    raise RuntimeError(f"chemical '{variable}' does not participate in stoichiometric reaction")
+                if row.size > 1:
+                    raise ValueError(f"chemical '{variable}' appears in multiple phases")
+                phase_index = row[0]
+            total_wt = stoichiometry_by_wt.sum()
+            current_wt = self._stoichiometry[phase_index, chem_index]
+            if self._basis == 'mol':
+                current_wt *= self.MWs[chem_index]
+        else:
+            total_wt = stoichiometry_by_wt.sum()
+            current_wt = stoichiometry_by_wt[chem_index]
+        x = -(total_wt - current_wt)
+        if self._basis == 'mol':
+            x /= self.MWs[chem_index]
+        if phases:
+            self._stoichiometry[phase_index, chem_index] = x
+        else:
+            self._stoichiometry[chem_index] = x
         self._rescale()
     
     def correct_atomic_balance(self, constants=None):
@@ -1132,7 +1157,13 @@ class Reaction:
                      "`constants` argument to the `<Reaction>.correct_atomic_balance` "
                      "method to specify which stoichiometric coefficients to hold constant"
                 )
-            residual_mass = ((A @ x - b) * self.MWs).sum()
+            atomic_weights = np.array([
+                elements.periodic_table[elements.symbols[i]].MW
+                for i in atomic_index
+            ])
+            residual_mass = float(
+                np.abs((A @ x - b).ravel() * atomic_weights).sum()
+            )
             if residual_mass > 1e-6:
                 warn(f'atomic balance was solved with a residual mass error of {residual_mass} g / mol of reactant')
         else:
@@ -1351,8 +1382,16 @@ class ReactionSet:
             product, = frozenset(self.reactants)
         except:
             raise RuntimeError('cannot reverse a reaction with multiple reactants')
-        stoichiometry = self._conversion(self._chemicals.array([product], [1]))
-        return Reaction(stoichiometry, reactant, 1, self._chemicals)
+        phases = self._phases
+        if phases:
+            phase, ID = product
+            feed = SparseArray.from_shape((len(phases), self._chemicals.size))
+            feed[phases.index(phase), self._chemicals.index(ID)] = 1.
+        else:
+            feed = self._chemicals.array([product], [1])
+        stoichiometry = self._conversion(feed)
+        return Reaction(stoichiometry, reactant, 1, self._chemicals,
+                        basis=self._basis, phases=phases)
     
     def reaction_indices(self):
         """Return all chemical indices involved in the reaction."""
@@ -1414,14 +1453,14 @@ class ReactionSet:
                         if value: new_stoic[i, chemicals.index(IDs[j])] = value
             reactant_index = [(phases.index(i), chemicals.index(j)) for i, j in reactants]
         else:
-            A, B = np.array(stoichiometry).shape
-            new_stoichiometry = SparseArray.from_shape([A, chemicals.size])
+            new_stoichiometry = []
             IDs = self.chemicals.IDs
-            for i in range(A):
-                for j in range(B):
-                    value = stoichiometry[i, j]
-                    if value: new_stoichiometry[i, chemicals.index(IDs[j])] = value
-            reactant_index = [chemicals.index(i) for i in reactants]
+            for stoic in stoichiometry:
+                new_stoic = SparseVector.from_size(chemicals.size)
+                for j, value in stoic.nonzero_items():
+                    new_stoic[chemicals.index(IDs[j])] = value
+                new_stoichiometry.append(new_stoic)
+            reactant_index = np.array([chemicals.index(i) for i in reactants])
         self._chemicals = chemicals
         self._stoichiometry = new_stoichiometry
         self._reactant_index = reactant_index
@@ -1731,8 +1770,15 @@ class SeriesReaction(ReactionSet):
                 X_net[i] = j
         if indexer:
             chemicals = self.chemicals
-            data = chemicals.kwarray(X_net)
-            return ChemicalIndexer.from_data(data, None, chemicals, False)
+            phases = self._phases
+            if phases:
+                phases = [i[0] for i in X_net]
+                mi = MaterialIndexer(phases=phases, chemicals=chemicals)
+                for i, j in X_net.items(): mi[i] = j
+                return mi
+            else:
+                data = chemicals.kwarray(X_net)
+                return ChemicalIndexer.from_data(data, None, chemicals, False)
         else:
             return X_net
 
@@ -1835,8 +1881,7 @@ class ReactionSystem:
         if not reactions: raise ValueError('Reactions cannot be empty')
         self._reactions = reactions
         try: self._phases, = set([i._phases for i in reactions])
-        except: 
-            breakpoint()
+        except:
             raise ValueError('all reactions must have the same phases')
         try: chemicals, = set([i.chemicals for i in reactions])
         except: raise ValueError('all reactions must have the same chemicals')
@@ -1874,7 +1919,7 @@ class ReactionSystem:
     def reaction_indices(self):
         """Return all chemical indices involved in the reaction."""
         keys = []
-        for i in self._reactions: keys.extend(i.reaction_indices)
+        for i in self._reactions: keys.extend(i.reaction_indices())
         return set(keys)
     
     def equilibrium(self, material, T, P, phase):
@@ -1923,8 +1968,15 @@ class ReactionSystem:
                     X_net[i] = j
         if indexer:
             chemicals = self.chemicals
-            data = chemicals.kwarray(X_net)
-            return ChemicalIndexer.from_data(data, None, chemicals, False)
+            phases = self._phases
+            if phases:
+                phases = [i[0] for i in X_net]
+                mi = MaterialIndexer(phases=phases, chemicals=chemicals)
+                for i, j in X_net.items(): mi[i] = j
+                return mi
+            else:
+                data = chemicals.kwarray(X_net)
+                return ChemicalIndexer.from_data(data, None, chemicals, False)
         else:
             return X_net
         

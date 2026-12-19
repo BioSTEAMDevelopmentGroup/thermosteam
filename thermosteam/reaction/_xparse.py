@@ -80,7 +80,16 @@ def dct2arr(dct, phases, chemicals):
 
 def split_coefficient(nID, sign):
     for i, letter in enumerate(nID):
-        if letter != 'e' and letter.isalpha(): break
+        if letter == 'e':
+            if (i > 0 and i + 1 < len(nID)
+                and (nID[i + 1].isdigit()
+                     or (nID[i + 1] in '+-'
+                         and i + 2 < len(nID)
+                         and nID[i + 2].isdigit()))):
+                continue
+            break
+        elif letter.isalpha() or letter in '`()[]{}':
+            break
     if i: 
         ID = nID[i:]
         n = sign * float(nID[:i])
