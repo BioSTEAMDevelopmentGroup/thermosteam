@@ -20,6 +20,7 @@ from . import domain
 from . import activity_coefficients
 from . import poyinting_correction_factors
 from . import fugacity_coefficients
+from . import gibbs_excess_eos
 from . import partition_coefficients
 from . import dew_point
 from . import bubble_point
@@ -38,6 +39,7 @@ __all__ = (*ideal.__all__,
            *activity_coefficients.__all__,
            *poyinting_correction_factors.__all__,
            *fugacity_coefficients.__all__,
+           *gibbs_excess_eos.__all__,
            *partition_coefficients.__all__,
            *binary_phase_fraction.__all__,
            *fugacities.__all__,
@@ -57,6 +59,7 @@ from .binary_phase_fraction import *
 from .activity_coefficients import *
 from .poyinting_correction_factors import *
 from .fugacity_coefficients import *
+from .gibbs_excess_eos import *
 from .fugacities import *
 from .partition_coefficients import *
 from .dew_point import *

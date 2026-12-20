@@ -117,7 +117,7 @@ colors = {
     'energy': '#ed586f', # red
     'vle': '#60c1cf', # blue
     'lle': '#79bf82', # green
-    'reaction': '#dd7440', # orange
+    'reaction': '#f3c354', # yellow, it used to be '#dd7440' orange
     'compression': '#5c5763', # black
 }
 edge_options = dict(
@@ -328,7 +328,6 @@ class PhenomeGraph:
         try: self.load()
         except: warn('unable to load graphviz graphs', RuntimeWarning)
             
-        
     def load(self, 
             file=None,
             maxiter=None,
@@ -569,6 +568,7 @@ class BipartitePhenomeGraph:
             nodesep='0.03', 
             ranksep='0.03', 
             layout='fdp', 
+            inputscale='72', # Positions of a previous layout are in points
             splines='curved', 
             outputorder='edgesfirst', 
             dpi='300',
@@ -622,6 +622,10 @@ class BipartitePhenomeGraph:
         self.digraph = digraph = self.create_digraph(
             maxiter, damping, K, subgraph_units,
         )
+        if parent:
+            # Positions are taken from the parent; the layout of the subgraph is not used
+            digraph = digraph.copy()
+            digraph.attr('graph', maxiter='1')
         dot = pipe_with_layout_fallback(digraph, format='dot') # Pin nodes
         self.pydot = pydot.graph_from_dot_data(dot.decode('utf-8'))[0]
         if parent:
@@ -689,8 +693,11 @@ class BipartitePhenomeGraph:
     def write(self, file, pydot=True):
         format = file[file.index('.')+1:]
         if pydot:
-            method = 'write_' + format
-            getattr(self.pydot, method)(file)
+            if format == 'dot':
+                self.pydot.write_raw(file)
+            else:
+                # Nodes and edges are drawn where they are, without running the layout again
+                self.pydot.write(file, format=format, prog=['dot', '-Glayout=nop2'])
         else:
             img = pipe_with_layout_fallback(self.digraph, format=format)
             f = open(file, 'wb')

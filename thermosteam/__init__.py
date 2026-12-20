@@ -31,7 +31,7 @@
 #     update_module(chemicals, numba)
 # use_numba_chemicals()
 # del use_numba_chemicals
-__version__ = "0.56.0"
+__version__ = "0.56.1"
 
 from . import thermo
 del thermo
@@ -46,6 +46,7 @@ from . import (
     separations,
     functors,
     phenomenode,
+    lee_kesler,
 )
 from .utils import docround
 from ._chemical_data import ChemicalData
@@ -78,7 +79,7 @@ __all__ = ('Chemical', 'ChemicalData', 'Chemicals', 'CompiledChemicals',
            'preferences',
            'indexer', 'settings', 'functor', 'functors', 'chemicals', 'base', 
            'equilibrium', 'units_of_measure', 'exceptions', 'functional', 
-           'reaction', 'constants', 'utils', 'separations', *phenomenode.__all__)
+           'reaction', 'constants', 'utils', 'separations', 'lee_kesler', *phenomenode.__all__)
 
 # Set number of digits displayed
 import numpy as np

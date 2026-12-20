@@ -247,6 +247,8 @@ class BubblePoint:
     def _P_error_phi(self, P, T, z, y):
         if P <= 0: raise InfeasibleRegion('negative pressure')
         y_phi = z * self.phi_l(z, T, P)
+        # Liquid fugacity coefficients overflow at extreme pressures
+        if not np.isfinite(y_phi).all(): raise InfeasibleRegion('pressure')
         phi_g = self.phi_g
         if isinstance(phi_g, IdealFugacityCoefficients):
             y[:] = y_phi

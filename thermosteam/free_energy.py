@@ -11,17 +11,26 @@ Free energy functors for Chemical objects.
 """
 from .constants import R
 from .base import functor, PhaseTFunctorBuilder, PhaseTPFunctorBuilder
+from .lee_kesler import LeeKesler
 from math import log, sqrt
 import numpy as np
 import flexsolve as flx
 from numpy.polynomial.chebyshev import chebfit, chebint, chebval
 
+#: Reduced temperature up to which the reference liquid follows the liquid
+#: heat capacity model. The heat capacity of the saturated liquid diverges at 
+#: the critical point, so fits of liquid heat capacities end below it (e.g., 
+#: the fits to reference equations of state in thermo, the default models, end 
+#: at 0.9 times the critical temperature and are extrapolated linearly). 
+#: Above this temperature, the liquid follows the EOS instead (the ideal gas 
+#: heat capacity plus the departure).
+_liquid_heat_capacity_Tr_limit = 0.9
+
 #: Chebyshev nodes of the series of the saturated liquid entropy compensation
 chebyshev_nodes = np.cos(np.pi * (np.arange(25) + 0.5) / 25)
 
-#: Normal boiling point [K], scale of the Chebyshev variable [K^-0.5], and
-#: Chebyshev series of the saturated liquid entropy compensation of each EOS
-#: model (by model hash)
+#: Normal boiling point [K], temperature limit [K], and Chebyshev series of 
+#: the saturated liquid entropy compensation of each EOS model (by model hash)
 saturated_liquid_entropy_series = {}
 
 def get_excess_energy(eos, T, P, free_energy, phase):
@@ -39,52 +48,65 @@ def saturated_liquid_entropy_compensation(eos, T):
     follows the saturation pressure, so its entropy changes by
     (Cn_l dT - V_sat dPsat) / T rather than Cn_l dT / T.
 
-    The saturated liquid volume of a cubic EOS varies with sqrt(Tc - T) near
-    the critical point, so the integrand is smooth in u = sqrt(Tc - T) up to
-    the critical point. Once per EOS model, the integrand is interpolated by a
-    Chebyshev series in u, which is integrated exactly. The saturation
-    pressure, its derivative (both from the vapor pressure fit of the EOS),
-    and the liquid volume (from the volume roots alone) are evaluated without
-    creating EOS objects.
+    Once per EOS model, the integrand is interpolated by a Chebyshev series in
+    temperature between the normal boiling point and the temperature limit of
+    the reference liquid (see `get_liquid_reference_state`), which is 
+    integrated exactly. The saturation pressure, its derivative (both from 
+    the vapor pressure fit of the EOS), and the liquid volume (from the volume 
+    roots alone) are evaluated without creating EOS objects.
+    
+    The reference liquid of the Lee-Kesler EOS follows its reference pressure
+    (see `LeeKesler.reference_pressure`) instead of the saturation pressure.
 
     """
     key = eos.model_hash()
-    Tc = eos.Tc
     if key in saturated_liquid_entropy_series:
-        Tb, scale, series = saturated_liquid_entropy_series[key]
+        Tb, T_limit, series = saturated_liquid_entropy_series[key]
     else:
-        Tb = eos.Tsat(101325.)
-        u_b = sqrt(Tc - Tb)
-        us = 0.5 * u_b * (chebyshev_nodes + 1.)
-        Ts = Tc - us * us
+        lee_kesler = isinstance(eos, LeeKesler)
+        Tb = eos.reference_temperature(101325.) if lee_kesler else eos.Tsat(101325.)
+        T_limit = _liquid_heat_capacity_Tr_limit * eos.Tc
+        if Tb >= T_limit: # The reference liquid is always at 1 atm
+            saturated_liquid_entropy_series[key] = Tb, T_limit, None
+            return 0.
+        Ts = Tb + 0.5 * (T_limit - Tb) * (chebyshev_nodes + 1.)
         dPsat_dTs = np.empty(Ts.size)
         V_ls = np.empty(Ts.size)
-        b = eos.b
-        delta = eos.delta
-        epsilon = eos.epsilon
-        for i, T_i in enumerate(Ts):
-            dPsat_dTs[i], Psat = eos.dPsat_dT(T_i, also_Psat=True)
-            a_alpha = eos.a_alpha_and_derivatives(T_i, full=False)
-            V_ls[i] = min(V.real for V in eos.volume_solutions(T_i, Psat, b, delta, epsilon, a_alpha) if V.real > b)
-        integrand = V_ls * dPsat_dTs / Ts * 2 * us # -V_sat dPsat / T = integrand * du, as dT = -2 u du
-        coefficients = chebfit(chebyshev_nodes, integrand, chebyshev_nodes.size - 1)
-        series = chebint(coefficients, lbnd=1., scl=0.5 * u_b) # Integral from the normal boiling point
-        scale = 2. / u_b
-        saturated_liquid_entropy_series[key] = Tb, scale, series
+        if lee_kesler:
+            for i, T_i in enumerate(Ts):
+                Psat, dPsat_dTs[i] = eos.reference_pressure(T_i)
+                V_ls[i] = eos.to(T_i, Psat).V_l
+        else:
+            b = eos.b
+            delta = eos.delta
+            epsilon = eos.epsilon
+            for i, T_i in enumerate(Ts):
+                dPsat_dTs[i], Psat = eos.dPsat_dT(T_i, also_Psat=True)
+                a_alpha = eos.a_alpha_and_derivatives(T_i, full=False)
+                V_ls[i] = min(V.real for V in eos.volume_solutions(T_i, Psat, b, delta, epsilon, a_alpha) if V.real > b)
+        coefficients = chebfit(chebyshev_nodes, -V_ls * dPsat_dTs / Ts, chebyshev_nodes.size - 1)
+        series = chebint(coefficients, lbnd=-1., scl=0.5 * (T_limit - Tb)) # Integral from the normal boiling point
+        saturated_liquid_entropy_series[key] = Tb, T_limit, series
     if T <= Tb: return 0.
-    return chebval(scale * sqrt(Tc - T) - 1., series)
+    return chebval(2. * (T - Tb) / (T_limit - Tb) - 1., series)
 
 def get_liquid_reference_state(eos, T):
     """
-    Return the temperature and pressure of the reference liquid at T: 1 atm or,
-    if higher, the saturation pressure (the critical point at supercritical
-    temperatures). A liquid root always exists at the reference state.
+    Return the temperature and pressure of the reference liquid at T, which
+    is where the liquid enthalpy and entropy are given by the liquid heat 
+    capacity model: T and 1 atm or, if higher, the saturation pressure. Above 
+    `_liquid_heat_capacity_Tr_limit` times the critical temperature, the 
+    reference liquid remains at that temperature. A liquid root always exists 
+    at the reference state.
+    
+    The reference liquid of the Lee-Kesler EOS follows its reference pressure
+    (see `LeeKesler.reference_pressure`) instead of the saturation pressure.
 
     """
-    if T < eos.Tc:
-        return T, max(101325., eos.Psat(T))
-    else:
-        return eos.Tc, eos.Pc
+    T_limit = _liquid_heat_capacity_Tr_limit * eos.Tc
+    if T > T_limit: T = T_limit
+    P = eos.reference_pressure(T)[0] if isinstance(eos, LeeKesler) else eos.Psat(T)
+    return T, max(101325., P)
 
 #: Minimum stiffness, (dP/drho)_T / RT, of the liquid root. Beyond it (i.e.,
 #: approaching its spinodal or the critical point), the liquid departure is
@@ -102,9 +124,11 @@ def liquid_extension_margin(eos):
     above `_liquid_extension_stiffness_limit` (i.e., away from its spinodal)
     and its phase identification parameter above 1 (i.e., liquid-like, also
     above the critical pressure). The liquid root is used where the margin is
-    positive.
+    positive. The margin of the Lee-Kesler EOS is given by 
+    `LeeKesler.liquid_margin`.
 
     """
+    if isinstance(eos, LeeKesler): return eos.liquid_margin(_liquid_extension_stiffness_limit)
     if hasattr(eos, 'V_l'):
         V = eos.V_l
         dP_dV = eos.dP_dV_l
@@ -146,10 +170,29 @@ def liquid_extension_anchor_pure_component(eos, margin):
     return eos_T if eos_T.T == T_a else eos.to_TP(T_a, P)
 
 def liquid_extension_anchor_multicomponent(eos, margin):
-    """
+    r"""
     Return the EOS object of a mixture at the limit of the liquid branch
     (zero margin) at the pressure and composition of `eos`, whose liquid root
     is beyond the limit (`margin` <= 0). See `liquid_extension_temperature`.
+
+    The lower temperature of the search is 0.8 times a temperature at or
+    below which the liquid root exists at any pressure. For the Lee-Kesler
+    EOS, this is the pseudo-critical temperature. For a cubic EOS,
+
+    .. math::
+        P = \frac{RT}{V - b} - \frac{a\alpha}{V^2 + \delta V + \epsilon}
+
+    the liquid root exists down to zero pressure only if
+
+    .. math::
+        \frac{a\alpha}{RT} \ge \delta + 2b + 2\sqrt{b^2 + b\delta + \epsilon}
+
+    The molar average of the critical temperatures (`pseudo_Tc`) does not
+    meet this criterion when light gases are present. The temperature is
+    instead given by the criterion with :math:`a\alpha` at `pseudo_Tc` (or at
+    the temperature of `eos`, if lower). It is at or below the temperature
+    that meets the criterion exactly because :math:`a\alpha` increases as
+    temperature decreases.
 
     """
     P = eos.P
@@ -159,7 +202,18 @@ def liquid_extension_anchor_multicomponent(eos, margin):
         nonlocal eos_T
         eos_T = eos.to_TP_zs(T=T, P=P, zs=zs, only_l=True, fugacities=False)
         return liquid_extension_margin(eos_T)
-    T_a = liquid_extension_temperature(eos, margin, margin_at, 0.8 * eos.pseudo_Tc)
+    if isinstance(eos, LeeKesler):
+        T_liquid = eos.pseudo_Tc
+    else:
+        T_near = min(eos.T, eos.pseudo_Tc)
+        eos_near = eos if T_near == eos.T else eos.to_TP_zs(T=T_near, P=P, zs=zs, only_l=True, fugacities=False)
+        b = eos.b
+        delta = eos.delta
+        # At zero pressure, RT (V^2 + delta V + epsilon) = a_alpha (V - b)
+        # has real roots only if a_alpha / RT is at least:
+        a_alpha_over_RT = delta + 2. * b + 2. * sqrt(b * b + b * delta + eos.epsilon)
+        T_liquid = min(T_near, eos_near.a_alpha / (R * a_alpha_over_RT))
+    T_a = liquid_extension_temperature(eos, margin, margin_at, 0.8 * T_liquid)
     return eos_T if eos_T.T == T_a else eos.to_TP_zs(T=T_a, P=P, zs=zs, only_l=True, fugacities=False)
 
 def liquid_extension_departure(eos, eos_a, name):
@@ -183,19 +237,44 @@ def liquid_extension_departure(eos, eos_a, name):
     else:
         return departure + Cp_a * log(eos.T / eos_a.T)
 
-def get_liquid_pressure_correction(eos, T, P, free_energy):
+def get_liquid_reference_departure(eos, T, P, free_energy, Cn_l=None, Cn_g=None):
     """
-    Return the change in liquid energy (H or S) from the reference liquid to P,
-    plus the saturated liquid entropy compensation. The change follows the
-    liquid departure along the isotherm, which is extended in temperature
-    beyond the limit of the liquid branch (see `liquid_extension_departure`),
-    so that it is consistent across isobaric and isothermal paths
-    (dH = T dS + V dP).
+    Return the departure (H or S) of the pure liquid at T and P excluding its
+    pressure correction (i.e., the departure minus the excess energy), which is
+    evaluated at the reference liquid state where a liquid root always exists
+    (see `get_liquid_reference_state`).
+    
+    Above the temperature of the reference liquid, the liquid follows the 
+    ideal gas heat capacity (plus the departure) instead of the liquid heat 
+    capacity model, so the difference between their integrals is included.
+    Without the heat capacity models, the departure of the reference liquid
+    alone is returned.
 
     """
     if eos.Tc is None: return 0. # Ideal gas
-    T_iso, P_star = get_liquid_reference_state(eos, T)
-    eos_P = eos.to(T_iso, P)
+    T_star, P_star = get_liquid_reference_state(eos, T)
+    departure = get_excess_energy(eos, T_star, P_star, free_energy, 'l')
+    follows_ideal_gas = T > T_star and Cn_l and Cn_g
+    if free_energy == 'S':
+        # Ideal gas entropy and saturated liquid entropy compensation
+        departure += R * log(P / P_star) - saturated_liquid_entropy_compensation(eos, T_star)
+        if follows_ideal_gas:
+            departure += Cn_l.T_dependent_property_integral_over_T(T_star, T) - Cn_g.T_dependent_property_integral_over_T(T_star, T)
+    elif follows_ideal_gas:
+        departure += Cn_l.T_dependent_property_integral(T_star, T) - Cn_g.T_dependent_property_integral(T_star, T)
+    return departure
+
+def get_liquid_pressure_correction(eos, T, P, free_energy, Cn_l, Cn_g):
+    """
+    Return the change in liquid energy (H or S) from the reference liquid to P
+    (see `get_liquid_reference_departure`). The change follows the liquid 
+    departure, which is extended in temperature beyond the limit of the 
+    liquid branch (see `liquid_extension_departure`), so that it is 
+    consistent across isobaric and isothermal paths (dH = T dS + V dP).
+
+    """
+    if eos.Tc is None: return 0. # Ideal gas
+    eos_P = eos.to(T, P)
     margin = liquid_extension_margin(eos_P)
     if margin > 0:
         eos_a = eos_P
@@ -205,28 +284,10 @@ def get_liquid_pressure_correction(eos, T, P, free_energy):
             eos_a = liquid_extension_anchors[key]
         else:
             liquid_extension_anchors[key] = eos_a = liquid_extension_anchor_pure_component(eos_P, margin)
-    correction = (
+    return (
         liquid_extension_departure(eos_P, eos_a, free_energy)
-        - get_excess_energy(eos, T_iso, P_star, free_energy, 'l')
+        - get_liquid_reference_departure(eos, T, P, free_energy, Cn_l, Cn_g)
     )
-    if free_energy == 'S':
-        # Ideal gas entropy and saturated liquid entropy compensation
-        correction += saturated_liquid_entropy_compensation(eos, T_iso) - R * log(P / P_star)
-    return correction
-
-def get_liquid_reference_departure(eos, T, P, free_energy):
-    """
-    Return the departure (H or S) of the pure liquid at T and P excluding its
-    pressure correction (i.e., the departure minus the excess energy), which is
-    evaluated at the reference liquid state where a liquid root always exists.
-
-    """
-    if eos.Tc is None: return 0. # Ideal gas
-    T_iso, P_star = get_liquid_reference_state(eos, T)
-    departure = get_excess_energy(eos, T_iso, P_star, free_energy, 'l')
-    if free_energy == 'S':
-        departure += R * log(P / P_star) - saturated_liquid_entropy_compensation(eos, T_iso)
-    return departure
 
 @functor(var='H')
 def Enthalpy(T, P, Cn, T_ref, H_ref):
@@ -357,11 +418,11 @@ def Excess_Liquid_Enthalpy_Ref_Liquid(T, P, ref=False):
     return 0
 
 @functor(var='H.l')
-def Excess_Liquid_Enthalpy_Ref_Gas(T, P, eos, H_correction_ref, ref=False):
+def Excess_Liquid_Enthalpy_Ref_Gas(T, P, eos, H_correction_ref, Cn_l, Cn_g, ref=False):
     # Liquid enthalpy correction for pressure relative to the reference liquid,
     # which is zero at the reference temperature and pressure
-    if ref: return get_liquid_reference_departure(eos, T, P, 'H') + H_correction_ref
-    return get_liquid_pressure_correction(eos, T, P, 'H') - H_correction_ref
+    if ref: return get_liquid_reference_departure(eos, T, P, 'H', Cn_l, Cn_g) + H_correction_ref
+    return get_liquid_pressure_correction(eos, T, P, 'H', Cn_l, Cn_g) - H_correction_ref
 
 @functor(var='H.l')
 def Excess_Liquid_Enthalpy_Ref_Solid(T, P, ref=False):
@@ -416,11 +477,11 @@ def Excess_Liquid_Entropy_Ref_Liquid(T, P, ref=False):
     return 0
 
 @functor(var='S.l')
-def Excess_Liquid_Entropy_Ref_Gas(T, P, eos, S_correction_ref, ref=False):
+def Excess_Liquid_Entropy_Ref_Gas(T, P, eos, S_correction_ref, Cn_l, Cn_g, ref=False):
     # Liquid entropy correction for pressure relative to the reference liquid,
     # which is zero at the reference temperature and pressure
-    if ref: return get_liquid_reference_departure(eos, T, P, 'S') + S_correction_ref
-    return get_liquid_pressure_correction(eos, T, P, 'S') - S_correction_ref
+    if ref: return get_liquid_reference_departure(eos, T, P, 'S', Cn_l, Cn_g) + S_correction_ref
+    return get_liquid_pressure_correction(eos, T, P, 'S', Cn_l, Cn_g) - S_correction_ref
 
 @functor(var='S.l')
 def Excess_Liquid_Entropy_Ref_Solid(T, P, ref=False):

@@ -20,6 +20,11 @@ parameters are predicted from activity coefficients at infinite dilution [3]_.
 Missing SRK interaction parameters are estimated from PR interaction
 parameters using the PR2SRK relationship [1]_.
 
+Interaction parameters of the Lee-Kesler EOS with the mixing rules of Plöcker,
+Knapp, and Prausnitz (data/plocker_knapp_kij.tsv) are those of Table I in [4]_
+as listed in Clapeyron.jl (MIT license, see data/Clapeyron_MIT_license.txt).
+The data file notes how they compare to the lists in pychemqt and DWSIM.
+
 References
 ----------
 .. [1] Jaubert, J.-N.; Privat, R. Relationship between the Binary Interaction
@@ -34,6 +39,10 @@ References
 .. [3] Lotfollahi, M. N.; Modarress, H.; Khodakarami, B. VLE Predictions of
    Strongly Non-Ideal Binary Mixtures by Modifying Van Der Waals and
    Orbey-Sandler Mixing Rules. Iran. J. Chem. Chem. Eng. 2007, 26 (3), 73-80.
+.. [4] Plöcker, U.; Knapp, H.; Prausnitz, J. Calculation of High-Pressure
+   Vapor-Liquid Equilibria from a Corresponding-States Correlation with
+   Emphasis on Asymmetric Mixtures. Ind. Eng. Chem. Process Des. Dev. 1978,
+   17 (3), 324-332.
 
 """
 import os
@@ -45,7 +54,7 @@ from thermo.group_contribution.ppr78 import PPR78_kij
 from chemicals.identifiers import sorted_CAS_key
 
 __all__ = ('PR2SRK_kij', 'PPR78_groups', 'infinite_dilution_PR_kij', 'PR_kij', 'SRK_kij',
-           'PR_kijs', 'SRK_kijs', 'get_kijs')
+           'PR_kijs', 'SRK_kijs', 'Plocker_Knapp_kijs', 'get_kijs')
 
 data_folder = os.path.join(os.path.dirname(__file__), 'data')
 
@@ -78,6 +87,19 @@ def load_UNIFAC_to_PPR78():
     return UNIFAC_to_PPR78
 
 UNIFAC_to_PPR78 = load_UNIFAC_to_PPR78()
+
+def load_Plocker_Knapp_kijs():
+    kijs = {}
+    with open(os.path.join(data_folder, 'plocker_knapp_kij.tsv')) as file:
+        for line in file:
+            if line.startswith('#') or line.startswith('CAS'): continue
+            CAS_1, CAS_2, kij, *names = line.split('\t')
+            kijs[' '.join(sorted_CAS_key([CAS_1, CAS_2]))] = float(kij)
+    return kijs
+
+#: Binary interaction parameters of the Lee-Kesler EOS with the mixing rules
+#: of Plöcker, Knapp, and Prausnitz by CAS numbers (Table I in [4]_).
+Plocker_Knapp_kij_data = load_Plocker_Knapp_kijs()
 
 #: PPR78 groups of molecules by CAS number.
 PPR78_molecules = {
@@ -363,6 +385,35 @@ def SRK_kijs(chemicals):
     for i in range(N):
         for j in range(i + 1, N):
             kijs[i][j] = kijs[j][i] = SRK_kij(chemicals[i], chemicals[j])
+    return kijs
+
+def Plocker_Knapp_kijs(chemicals):
+    """
+    Return a matrix of binary interaction parameters of the Lee-Kesler EOS 
+    with the mixing rules of Plöcker, Knapp, and Prausnitz [4]_, in which the 
+    binary critical temperature is kij * sqrt(Tc_i * Tc_j). Missing 
+    interaction parameters are one.
+
+    Parameters
+    ----------
+    chemicals : Iterable[:class:`~thermosteam.Chemical`]
+
+    Examples
+    --------
+    >>> import thermosteam as tmo
+    >>> chemicals = tmo.Chemicals(['Methane', 'Propane', 'Water'], cache=True)
+    >>> tmo.equilibrium.Plocker_Knapp_kijs(chemicals)
+    [[1.0, 1.113, 1.0], [1.113, 1.0, 1.0], [1.0, 1.0, 1.0]]
+
+    """
+    chemicals = tuple(chemicals)
+    N = len(chemicals)
+    kijs = [[1.] * N for i in range(N)]
+    data = Plocker_Knapp_kij_data
+    for i in range(N):
+        for j in range(i + 1, N):
+            key = ' '.join(sorted_CAS_key([chemicals[i].CAS, chemicals[j].CAS]))
+            if key in data: kijs[i][j] = kijs[j][i] = data[key]
     return kijs
 
 def get_kijs(name, chemicals):

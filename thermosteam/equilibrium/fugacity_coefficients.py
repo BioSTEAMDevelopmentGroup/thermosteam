@@ -114,6 +114,19 @@ class GCEOSFugacityCoefficients(FugacityCoefficients):
         """[str] Phase of fugacity coefficients."""
         return self._phase
     
+    def eos_parameters(self):
+        # Return EOS parameters, which are independent of temperature, 
+        # pressure, and composition
+        data = tmo.ChemicalData(self.chemicals)
+        if self.chemsep_db is None:
+            kijs = None
+        else:
+            try:
+                kijs = get_kijs(self.chemsep_db, self.chemicals)
+            except:
+                kijs = None
+        return dict(Tcs=data.Tcs, Pcs=data.Pcs, omegas=data.omegas, kijs=kijs)
+    
     def eos(self, zs, T, P):
         if zs.__class__ is np.ndarray: zs = [float(i) for i in zs]
         phase = self._phase
@@ -130,18 +143,9 @@ class GCEOSFugacityCoefficients(FugacityCoefficients):
                 full_alphas=False
             )
         except:
-            data = tmo.ChemicalData(self.chemicals)
-            if self.chemsep_db is None:
-                kijs = None
-            else:
-                try:
-                    kijs = get_kijs(self.chemsep_db, self.chemicals)
-                except:
-                    kijs = None
             self._eos = eos = self.EOS(
-                T=T, P=P, zs=zs, 
-                Tcs=data.Tcs, Pcs=data.Pcs, omegas=data.omegas, kijs=kijs,
-                only_g=only_g, only_l=only_l, 
+                T=T, P=P, zs=zs, only_g=only_g, only_l=only_l, 
+                **self.eos_parameters()
             )
         return eos
     

@@ -21,6 +21,7 @@ from ..free_energy import (
     liquid_extension_anchor_multicomponent,
     liquid_extension_departure,
 )
+from ..lee_kesler import LeeKesler
 from ..base import PhaseHandle, MockPhaseTHandle, MockPhaseTPHandle, SparseVector, sparse
 from .ideal_mixture_model import (
     SinglePhaseIdealTMixtureModel,
@@ -36,8 +37,10 @@ from .mixing_rules import (
 )
 from .._chemicals import Chemical, CompiledChemicals, chemical_data_array
 from ..equilibrium.poyinting_correction_factors import MockPoyintingCorrectionFactors
+from ..equilibrium import gibbs_excess_eos
 
-__all__ = ('Mixture', 'IdealMixture', 'GibbsExcessMixture')
+__all__ = ('Mixture', 'IdealMixture', 'GibbsExcessMixture', 'EOSMixture', 
+           'EOSGibbsExcessMixture')
 
 
 # %% Convenience for EOS
@@ -850,22 +853,41 @@ class EOSMixture(Mixture):
     * Gas thermal conductivity: Wassiljewa with Mason-Saxena coefficients.
     * Surface tension: Winterfeld, Scriven, and Davis.
     
+    The departures of enthalpies, entropies, and heat capacities may be 
+    given instead by the Lee-Kesler equation of state with the mixing rules 
+    of Plöcker, Knapp, and Prausnitz (see :mod:`~thermosteam.lee_kesler`) 
+    by passing `energy='Lee-Kesler'`. Phase equilibrium, gas molar 
+    volumes, and heats of vaporization are still given by the cubic equation 
+    of state.
+    
     """
     __slots__ = (
         'chemicals', 'eos_chemical_index', 'Cn_ideal', 'mu', 'V_ideal', 
         'kappa', 'sigma', 'epsilon', 'MWs', 
         'H_ideal', 'S_ideal', 
         'H_excess', 'S_excess', 
-        'eos_cache', 'active_eos',
+        'eos_cache', 'active_eos', 'energy_EOS',
         'liquid_extension_anchor_key', 'liquid_extension_anchor_eos',
     )
     chemsep_db = None
     
+    #: Equations of state for departure energies by name of energy method.
+    energy_methods = {'Lee-Kesler': LeeKesler}
+    
     def __init__(self, chemicals, eos_chemical_index, 
                  Cn_ideal, H_ideal, S_ideal, 
-                 mu, V, kappa, sigma, epsilon, MWs):
+                 mu, V, kappa, sigma, epsilon, MWs, energy=None):
         self.chemicals = chemicals
         self.eos_chemical_index = eos_chemical_index
+        if energy is None:
+            self.energy_EOS = self.EOS
+        elif energy in self.energy_methods:
+            self.energy_EOS = self.energy_methods[energy]
+        else:
+            raise ValueError(
+                f"energy method {energy!r} not implemented; "
+                f"valid options are {list(self.energy_methods)}"
+            )
         self.Cn_ideal = Cn_ideal
         self.H_ideal = H_ideal
         self.S_ideal = S_ideal
@@ -881,11 +903,14 @@ class EOSMixture(Mixture):
         
         # Ensure consistent equation of state
         eos_chemicals = [i for _, i in eos_chemical_index.values()]
-        eos_mix = self.eos_args('g', np.ones(len(eos_chemicals)), 298.15, 101325)[0]
+        mol = np.zeros(len(chemicals))
+        mol[list(eos_chemical_index)] = 1.
+        eos_mix = self.eos_args('g', mol, 298.15, 101325)[0]
         if eos_mix is not None: 
-            for chemical, eos in zip(eos_chemicals, eos_mix.pures()):
+            energy_eos_mix = self.eos_args('g', mol, 298.15, 101325, energy=True)[0]
+            for chemical, eos, energy_eos in zip(eos_chemicals, eos_mix.pures(), energy_eos_mix.pures()):
                 chemical._eos = eos
-                chemical.reset_free_energies()
+                chemical.reset_free_energies(energy_eos)
             
         # Populate excess energies
         for name in ('H_excess', 'S_excess'):
@@ -901,7 +926,7 @@ class EOSMixture(Mixture):
     
     def solve_T_at_HP(self, phase, mol, H, T_guess, P):
         """Solve for temperature in Kelvin."""
-        self.active_eos[phase] = self.eos_args(phase, mol, T_guess, P)
+        self.active_eos[phase] = self.eos_args(phase, mol, T_guess, P, energy=True)
         T = super().solve_T_at_HP(phase, mol, H, T_guess, P)
         self.active_eos.clear()
         return T
@@ -909,14 +934,14 @@ class EOSMixture(Mixture):
     def xsolve_T_at_HP(self, phase_mol, H, T_guess, P):
         """Solve for temperature in Kelvin."""
         phase_mol = tuple(phase_mol)
-        for phase, mol in phase_mol: self.active_eos[phase] = self.eos_args(phase, mol, T_guess, P)
+        for phase, mol in phase_mol: self.active_eos[phase] = self.eos_args(phase, mol, T_guess, P, energy=True)
         T = super().xsolve_T_at_HP(phase_mol, H, T_guess, P)
         self.active_eos.clear()
         return T
     
     def solve_T_at_SP(self, phase, mol, S, T_guess, P):
         """Solve for temperature in Kelvin."""
-        self.active_eos[phase] = self.eos_args(phase, mol, T_guess, P)
+        self.active_eos[phase] = self.eos_args(phase, mol, T_guess, P, energy=True)
         T = super().solve_T_at_SP(phase, mol, S, T_guess, P)
         self.active_eos.clear()
         return T
@@ -924,13 +949,46 @@ class EOSMixture(Mixture):
     def xsolve_T_at_SP(self, phase_mol, S, T_guess, P):
         """Solve for temperature in Kelvin."""
         phase_mol = tuple(phase_mol)
-        for phase, mol in phase_mol: self.active_eos[phase] = self.eos_args(phase, mol, T_guess, P)
+        for phase, mol in phase_mol: self.active_eos[phase] = self.eos_args(phase, mol, T_guess, P, energy=True)
         T = super().xsolve_T_at_SP(phase_mol, S, T_guess, P)
         self.active_eos.clear()
         return T
     
-    def eos_args(self, phase, mol, T, P):
-        if phase in self.active_eos:
+    @property
+    def energy(self):
+        """[str] Name of the method for departure energies, or None if given 
+        by the cubic equation of state."""
+        EOS = self.energy_EOS
+        for name, energy_EOS in self.energy_methods.items():
+            if EOS is energy_EOS: return name
+    
+    def eos_parameters(self, EOS, chemicals):
+        """Return a dictionary of parameters of an equation of state for the 
+        given chemicals, which are independent of temperature, pressure, and 
+        composition."""
+        data = tmo.ChemicalData(chemicals)
+        if EOS is LeeKesler:
+            kijs = tmo.equilibrium.Plocker_Knapp_kijs(chemicals)
+        elif self.chemsep_db is None:
+            kijs = None
+        else:
+            try:
+                kijs = tmo.equilibrium.get_kijs(self.chemsep_db, chemicals)
+            except:
+                kijs = None
+        return dict(Tcs=data.Tcs, Pcs=data.Pcs, omegas=data.omegas, kijs=kijs)
+    
+    def eos_args(self, phase, mol, T, P, energy=False):
+        """
+        Return the equation of state object at the given condition, the 
+        indices of all chemicals present, the indices of the chemicals 
+        present among those in the equation of state, and their total moles.
+        If `energy` is True, the equation of state for departure energies is 
+        returned.
+        
+        """
+        EOS = self.energy_EOS if energy else self.EOS
+        if energy and phase in self.active_eos:
             eos, index, eos_index, eos_mol = self.active_eos[phase]
             if eos is None or (eos.T == T and eos.P == P):
                 return eos, index, eos_index, eos_mol
@@ -961,7 +1019,7 @@ class EOSMixture(Mixture):
                 eos_mol += j
         zs = [i / eos_mol for i in mol_subset]
         eos_chemicals = tuple(chemical_subset)
-        key = (eos_chemicals, phase) # EOS objects keep the root (phase) they were created with
+        key = (EOS, eos_chemicals, phase) # EOS objects keep the root (phase) they were created with
         cache = self.eos_cache
         only_g = phase == 'g'
         only_l = phase == 'l'
@@ -973,21 +1031,12 @@ class EOSMixture(Mixture):
                     fugacities=False
                 )
         else:
-            data = tmo.ChemicalData(eos_chemicals)
-            if self.chemsep_db is None:
-                kijs = None
-            else:
-                try:
-                    kijs = tmo.equilibrium.get_kijs(self.chemsep_db, eos_chemicals)
-                except:
-                    kijs = None
             if eos_chemicals == ():
                 eos = None
             else:
-                eos = self.EOS(
-                    Tcs=data.Tcs, Pcs=data.Pcs, omegas=data.omegas, kijs=kijs,
+                eos = EOS(
                     T=T, P=P, zs=zs, only_g=only_g, only_l=only_l,
-                    fugacities=False
+                    fugacities=False, **self.eos_parameters(EOS, eos_chemicals)
                 )
             cache[key] = eos
         return eos, index, eos_index, eos_mol
@@ -1015,8 +1064,10 @@ class EOSMixture(Mixture):
     def dh_dep_dzs(self, phase, mol, T, P):
         if phase == 's': return 0 * mol
         eos, index, eos_index, eos_mol = self.eos_args(
-            phase, mol, T, P
+            phase, mol, T, P, energy=True
         )
+        dnH_dep_dns = np.zeros(len(self.chemicals))
+        if eos is None: return dnH_dep_dns
         if phase == 'l':
             # Beyond the limit of the liquid branch, the composition derivative
             # at the limit is used (that of the extension's heat capacity is neglected)
@@ -1025,9 +1076,10 @@ class EOSMixture(Mixture):
             dH_dep_dzs = np.array(eos_a.dH_dep_dzs(eos_a.Z_l if hasattr(eos_a, 'V_l') else eos_a.Z_g))
         else:
             H_dep = get_departure_property(eos, 'H', phase)
-            dH_dep_dzs = np.array(eos.dH_dep_dzs(eos.Z_g))
+            dH_dep_dzs = np.array(eos.dH_dep_dzs(eos.Z_g if hasattr(eos, 'V_g') else eos.Z_l))
         # Partial molar departure enthalpies, d(n H_dep)/dn_i, from the mole fraction derivatives
-        dnH_dep_dns = np.zeros(len(self.chemicals))
+        eos_chemical_index = self.eos_chemical_index
+        index = [i for i in index if i in eos_chemical_index]
         dnH_dep_dns[index] = H_dep + dH_dep_dzs - np.dot(eos.zs, dH_dep_dzs)
         H_excess = self.H_excess[phase]
         for i, j in zip(index, eos_index):
@@ -1048,8 +1100,8 @@ class EOSMixture(Mixture):
         if margin > 0: return eos
         key = (eos.P, eos.zs, eos.Tcs)
         if key != self.liquid_extension_anchor_key:
-            self.liquid_extension_anchor_key = key
             self.liquid_extension_anchor_eos = liquid_extension_anchor_multicomponent(eos, margin)
+            self.liquid_extension_anchor_key = key
         return self.liquid_extension_anchor_eos
 
     def Cn(self, phase, mol, T, P=101325):
@@ -1058,7 +1110,7 @@ class EOSMixture(Mixture):
         Cn = self.Cn_ideal(phase, mol, T, P)
         if phase == 's': return Cn
         eos, index, eos_index, eos_mol = self.eos_args(
-            phase, mol, T, P
+            phase, mol, T, P, energy=True
         )
         if eos is None: return Cn
         # Temperature derivative of the reference departures used by H (central difference)
@@ -1082,7 +1134,7 @@ class EOSMixture(Mixture):
         H = self.H_ideal(phase, mol, T, P)
         if phase == 's': return H
         eos, index, eos_index, eos_mol = self.eos_args(
-            phase, mol, T, P
+            phase, mol, T, P, energy=True
         )
         if eos is None: return H
         if phase == 'l':
@@ -1101,7 +1153,7 @@ class EOSMixture(Mixture):
         S = self.S_ideal(phase, mol, T, P)
         if phase == 's': return S
         eos, index, eos_index, eos_mol = self.eos_args(
-            phase, mol, T, P
+            phase, mol, T, P, energy=True
         )
         if eos is None: return S
         if phase == 'l':
@@ -1115,7 +1167,7 @@ class EOSMixture(Mixture):
         return S + (S_dep - S_ref) * eos_mol
 
     @classmethod
-    def from_chemicals(cls, chemicals, eos_chemical_index=None, cache=True):
+    def from_chemicals(cls, chemicals, eos_chemical_index=None, cache=True, energy=None):
         """
         Create a EOSMixture object from chemical objects.
         
@@ -1127,6 +1179,12 @@ class EOSMixture(Mixture):
             index-(eos_index, eos_chemical) pairs.
         cache : optional
             Whether or not to use cached chemicals and cache new chemicals. Defaults to True.
+        energy : str, optional
+            Method for the departures of enthalpies, entropies, and heat 
+            capacities. If 'Lee-Kesler', departures are given by the 
+            Lee-Kesler equation of state with the mixing rules of Plöcker, 
+            Knapp, and Prausnitz regardless of the cubic equation of state. 
+            Defaults to the cubic equation of state.
     
         Examples
         --------
@@ -1135,7 +1193,7 @@ class EOSMixture(Mixture):
         >>> from thermosteam import PRMixture
         >>> mixture = PRMixture.from_chemicals(['Water', 'Ethanol'])
         >>> mixture.Hvap([0.2, 0.8], 350, 101325)
-        39763.83
+        40817.32
 
         Calculate density for a water and ethanol mixture in g/L:
 
@@ -1143,6 +1201,13 @@ class EOSMixture(Mixture):
         >>> mixture = PRMixture.from_chemicals(['Water', 'Ethanol'])
         >>> mixture.get_property('rho', 'g/L', 'l', [0.2, 0.8], 350, 101325)
         754.23
+        
+        Estimate enthalpies with the Lee-Kesler equation of state instead of
+        the Peng-Robinson equation of state:
+        
+        >>> mixture = PRMixture.from_chemicals(['Propane', 'Pentane'], energy='Lee-Kesler')
+        >>> mixture.H('g', [0.5, 0.5], 400., 1e6)
+        23270.0
         
         """
         isa = isinstance
@@ -1153,12 +1218,13 @@ class EOSMixture(Mixture):
             chemicals = [(i if isa(i, Chemical) else Chemical(i, cache=cache)) for i in chemicals]
             MWs = chemical_data_array(chemicals, 'MW')
         if eos_chemical_index is None:
-            eos_chemical_index = {
-                i: (i, j) for i, j in enumerate(chemicals) 
+            eos_chemicals = [
+                (i, j) for i, j in enumerate(chemicals) 
                 if j.locked_state is None and 
                 j.Tc is not None and 
                 j.Pc is not None
-            }
+            ]
+            eos_chemical_index = {i: (k, j) for k, (i, j) in enumerate(eos_chemicals)}
         getfield = getattr
         Cn = create_mixture_model(chemicals, 'Cn', IdealTMixtureModel)
         H = create_mixture_model(chemicals, 'H', IdealTPMixtureModel)
@@ -1169,19 +1235,64 @@ class EOSMixture(Mixture):
         kappa = ThermalConductivityMixtureModel(get_phase_handles(chemicals, 'kappa'), mu.models, V.models, MWs, IDs)
         sigma = SurfaceTensionMixtureModel([getfield(i, 'sigma') for i in chemicals], V.models, IDs)
         epsilon = SinglePhaseIdealTMixtureModel([getfield(i, 'epsilon') for i in chemicals], 'epsilon')
-        return cls(chemicals, eos_chemical_index, Cn, H, S, mu, V, kappa, sigma, epsilon, MWs)
+        return cls(chemicals, eos_chemical_index, Cn, H, S, mu, V, kappa, sigma, epsilon, MWs, energy)
     
     @classmethod
     def subclass(cls, EOS, name=None):
         if name is None: name = EOS.__name__.replace('MIX', '') + 'Mixture'
         return type(name, (cls,), dict(EOS=EOS, cache={}))
 
+    def __repr__(self):
+        energy = self.energy
+        if energy is None: return f"{type(self).__name__}(...)"
+        return f"{type(self).__name__}(..., energy={energy!r})"
+
     def _info(self):
-        return (
+        info = (
             f"{type(self).__name__}(\n"
-            f"    eos_chemicals=[{', '.join([i.ID for i in self.eos_chemicals])}]\n"
-             ")"
+            f"    eos_chemicals=[{', '.join([i.ID for _, i in self.eos_chemical_index.values()])}]"
         )
+        energy = self.energy
+        if energy is not None: info += f",\n    energy={energy!r}"
+        return info + "\n)"
+
+
+class EOSGibbsExcessMixture(EOSMixture):
+    """
+    Abstract class for estimating mixture properties with a cubic equation
+    of state with excess Gibbs energy mixing rules (e.g., VTPR and UMR-PRU),
+    where an activity coefficient model gives the attractive parameter of 
+    the mixture (see :mod:`~thermosteam.equilibrium.gibbs_excess_eos`). 
+    Mixture properties are estimated as in 
+    :class:`~thermosteam.mixture.EOSMixture`.
+    
+    Subclasses are created from an equation of state, which defines the
+    activity coefficient model and the pure component parameters:
+        
+    >>> import thermosteam as tmo
+    >>> from thermosteam.equilibrium import UMRPRU, ModifiedUNIFACActivityCoefficients
+    >>> class UMRPRDortmund(UMRPRU): # Universal mixing rule with modified UNIFAC (Dortmund)
+    ...     Gamma = ModifiedUNIFACActivityCoefficients
+    >>> UMRPRDortmundMixture = tmo.EOSGibbsExcessMixture.subclass(UMRPRDortmund)
+    >>> mixture = UMRPRDortmundMixture.from_chemicals(['Water', 'Ethanol'])
+    >>> mixture.H('l', [0.5, 0.5], 350, 101325) # Enthalpy [J]
+    5541.3
+    
+    Examples
+    --------
+    Calculate the enthalpy of a liquid mixture of water and ethanol with VTPR:
+    
+    >>> from thermosteam import VTPRMixture
+    >>> mixture = VTPRMixture.from_chemicals(['Water', 'Ethanol'])
+    >>> mixture.H('l', [0.5, 0.5], 350, 101325) # Enthalpy [J]
+    5506.2
+    
+    """
+    __slots__ = ()
+    
+    def eos_parameters(self, EOS, chemicals):
+        if EOS is self.EOS: return EOS.parameters(chemicals)
+        return super().eos_parameters(EOS, chemicals) # Equation of state for departure energies
 
 dct = globals()
 mixture_classes = [IdealMixture, GibbsExcessMixture]    
@@ -1197,8 +1308,15 @@ for name in ('PRMIX', 'SRKMIX', 'PR78MIX', 'VDWMIX', 'PRSVMIX',
     dct[clsname] = cls
     mixture_classes.append(cls)
 
+for EOS in (gibbs_excess_eos.VTPR, gibbs_excess_eos.UMRPRU):
+    cls = EOSGibbsExcessMixture.subclass(EOS)
+    clsname = cls.__name__
+    clsnames.append(clsname)
+    dct[clsname] = cls
+    mixture_classes.append(cls)
+
 dct['PRMixture'].chemsep_db = 'ChemSep PR'
 dct['PR78Mixture'].chemsep_db = 'ChemSep PR'
 dct['SRKMixture'].chemsep_db = 'ChemSep SRK'
 __all__ = (*__all__, *clsnames, 'mixture_classes')
-del dct, clsnames
+del dct, clsnames, EOS

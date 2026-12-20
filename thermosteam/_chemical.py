@@ -257,7 +257,9 @@ _shown_names = (*_names, '_atoms')
 _groups = ('_Dortmund',
            '_UNIFAC', 
            '_PSRK',
-           '_NIST')
+           '_NIST',
+           '_VTPR',
+           '_UMRPRU')
 
 _model_handles = ('_Psat', '_Hvap', '_sigma', '_epsilon', '_Hsub', '_Psub')
     
@@ -510,7 +512,7 @@ class Chemical:
     
     """
     __slots__ = ('_ID', '_locked_state', 
-                 '_phase_ref', '_eos', 
+                 '_phase_ref', '_eos', '_energy_eos',
                  '_aliases', *_names, *_groups, '_group_key', '_atoms',
                  *_handles, *_data,
                  '_N_solutes')
@@ -721,7 +723,7 @@ class Chemical:
         """
         self = super().__new__(cls)
         self._ID = ID
-        self._eos = None
+        self._eos = self._energy_eos = None
         self._init_groups(None)
         self._atoms = {}
         self.aliases = aliases or ()
@@ -806,7 +808,7 @@ class Chemical:
         new._aliases = set()
         TDependentProperty.RAISE_PROPERTY_CALCULATION_ERROR = False
         new._init_energies(new.Cn, new.Hvap, new.Psat, new.Hfus, new.Sfus, new.Tm,
-                           new.Tb, new.eos, new.phase_ref, new.S0)
+                           new.Tb, new.energy_eos, new.phase_ref, new.S0)
         TDependentProperty.RAISE_PROPERTY_CALCULATION_ERROR = True
         for i,j in data.items(): setfield(new, i , j)
         if not hasattr(self, '_N_solutes'): self._N_solutes = 0
@@ -1058,6 +1060,16 @@ class Chemical:
         """[NISTGroupCounts] Dictionary-like object with functional group 
         numerical identifiers as keys and the number of groups as values."""
         return self._get_groups('NIST')
+    @property
+    def VTPR(self): 
+        """[VTPRGroupCounts] Dictionary-like object with functional group 
+        numerical identifiers as keys and the number of groups as values."""
+        return self._get_groups('VTPR')
+    @property
+    def UMRPRU(self): 
+        """[UMRPRUGroupCounts] Dictionary-like object with functional group 
+        numerical identifiers as keys and the number of groups as values."""
+        return self._get_groups('UMRPRU')
 
     ### Equations of state ###
     
@@ -1065,6 +1077,12 @@ class Chemical:
     def eos(self):
         """[object] Instance for solving equations of state."""
         return self._eos
+    
+    @property
+    def energy_eos(self):
+        """[object] Equation of state instance for excess energies. Defaults 
+        to `eos` unless another is given to `reset_free_energies`."""
+        return self._energy_eos or self._eos
     
     ### Phase/model handles ###
     
@@ -1573,13 +1591,25 @@ class Chemical:
         self._HHV = -cd.HHV
         self._combustion = cd.stoichiometry
     
-    def reset_free_energies(self):
-        """Reset the `H`, `S`, `H_excess`, and `S_excess` functors."""
+    def reset_free_energies(self, energy_eos=None):
+        """
+        Reset the `H`, `S`, `H_excess`, and `S_excess` functors.
+        
+        Parameters
+        ----------
+        energy_eos : object, optional
+            Equation of state instance for excess energies from here on 
+            (e.g., a :class:`~thermosteam.lee_kesler.LeeKesler` object).
+            Pass the chemical's `eos` to return to the default.
+        
+        """
         if not self._eos:
             self._eos = create_eos(self.EOS_default, self._Tc, self._Pc, self._omega)
+        if energy_eos is not None:
+            self._energy_eos = None if energy_eos is self._eos else energy_eos
         TDependentProperty.RAISE_PROPERTY_CALCULATION_ERROR = False
         self._init_energies(self._Cn, self._Hvap, self._Psat, self._Hfus, self._Sfus,
-                            self._Tm, self._Tb, self._eos, self._phase_ref, self._S0)
+                            self._Tm, self._Tb, self.energy_eos, self._phase_ref, self._S0)
         TDependentProperty.RAISE_PROPERTY_CALCULATION_ERROR = True
 
     ### Initializers ###
@@ -1604,7 +1634,7 @@ class Chemical:
     def _init_groups(self, InChI_key):
         # Functional groups are loaded on demand (see `_get_groups`).
         self._group_key = InChI_key
-        self._Dortmund = self._UNIFAC = self._PSRK = self._NIST = None
+        self._Dortmund = self._UNIFAC = self._PSRK = self._NIST = self._VTPR = self._UMRPRU = None
 
     def _init_data(self, CAS, MW, Tm, Tb, Tc, Pc, Vc, omega, Pt, Tt, Hfus,
                    dipole, atoms, similarity_variable, iscyclic_aliphatic):
@@ -1667,6 +1697,7 @@ class Chemical:
 
     def _init_eos(self, eos, Tc, Pc, omega):
         self._eos = create_eos(eos or self.EOS_default, Tc, Pc, omega)
+        self._energy_eos = None
 
     def _init_handles(self, CAS, MW, Tm, Tb, Pt, Tt, Tc, Pc, Zc, Vc, omega,
                       dipole, similarity_variable, iscyclic_aliphatic, eos,
@@ -1918,20 +1949,20 @@ class Chemical:
                     self._H_excess = ExcessEnthalpyRefSolid((), (), (), Tc)
                     self._S_excess = ExcessEntropyRefSolid((), (), (), Tc)
                 elif phase_ref == 'l':
-                    ldata = (eos, get_liquid_pressure_correction(eos, T_ref, P_ref, 'H'))
+                    ldata = (eos, get_liquid_pressure_correction(eos, T_ref, P_ref, 'H', Cn_l, Cn_g), Cn_l, Cn_g)
                     gdata = (eos, H_dep_Tb_Pb_g)
                     self._H_excess = ExcessEnthalpyRefLiquid((), ldata, gdata, Tc)
-                    ldata = (eos, get_liquid_pressure_correction(eos, T_ref, P_ref, 'S'))
+                    ldata = (eos, get_liquid_pressure_correction(eos, T_ref, P_ref, 'S', Cn_l, Cn_g), Cn_l, Cn_g)
                     gdata = (eos, S_dep_Tb_Pb_g)
                     self._S_excess = ExcessEntropyRefLiquid((), ldata, gdata, Tc)
                 elif phase_ref == 'g':
                     # The liquid is referenced to the gas by condensation at the
                     # normal boiling point (at P_ref), where its excess energy is
                     # the gas departure from the reference state to the boiling point
-                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'H') - (H_dep_Tb_Pb_g - H_dep_ref_g))
+                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'H', Cn_l, Cn_g) - (H_dep_Tb_Pb_g - H_dep_ref_g), Cn_l, Cn_g)
                     gdata = (eos, H_dep_ref_g)
                     self._H_excess = ExcessEnthalpyRefGas((), ldata, gdata, Tc)
-                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'S') - (S_dep_Tb_Pb_g - S_dep_ref_g))
+                    ldata = (eos, get_liquid_pressure_correction(eos, Tb, P_ref, 'S', Cn_l, Cn_g) - (S_dep_Tb_Pb_g - S_dep_ref_g), Cn_l, Cn_g)
                     gdata = (eos, S_dep_ref_g)
                     self._S_excess = ExcessEntropyRefGas((), ldata, gdata, Tc)
         else:

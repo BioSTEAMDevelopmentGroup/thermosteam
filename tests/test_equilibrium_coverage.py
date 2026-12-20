@@ -784,15 +784,15 @@ def test_bubble_point_lle_heteroazeotrope():
     # Mass balance and liquid-liquid results
     z = np.array([6., 4.]) # Unnormalized
     bp = BP(z, P=101325, lle=True)
-    assert bp.two_liquids
+    assert bp.has_lle
     assert 0 < bp.ϕ < 1
     assert_allclose(bp.α + bp.β, z)
     assert (bp.KL[0] - 1) * (bp.KL[1] - 1) < 0 # Water and butanol partition opposite ways
     # Single liquid phase
     bp = BP(np.array([0.3, 0.7]), P=101325, lle=True)
-    assert not bp.two_liquids
+    assert not bp.has_lle
     assert bp.KL is None
-    assert bp.ϕ == 1.
+    assert bp.ϕ is None
 
 def test_dew_point_lle_root_selection():
     chemicals = tmo.Chemicals(['Water', 'Butanol'], cache=True)

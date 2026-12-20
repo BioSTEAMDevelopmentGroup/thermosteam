@@ -8,10 +8,14 @@
 """
 Thermodynamic consistency of enthalpy and entropy across isobaric and
 isothermal paths (dH = T dS + V dP), state-to-state cycles, and energy
-balance round trips.
+balance round trips. Departures are given by cubic equations of state and by
+the Lee-Kesler equation of state.
 """
 import numpy as np
+import flexsolve as flx
 import thermosteam as tmo
+from thermosteam.constants import R
+from thermosteam.lee_kesler import LeeKesler
 from numpy.testing import assert_allclose
 
 # %% Utilities
@@ -42,25 +46,28 @@ def liquid_reference_kinks(chemicals):
     """
     Return temperatures where liquid energies have kinks because the
     reference liquid switches: the normal boiling point (where the reference
-    pressure starts following the saturation pressure) and the critical
-    temperature (where the reference liquid stays at the critical point).
+    pressure starts following the saturation pressure) and the temperature
+    limit of the liquid heat capacity model (above which the liquid follows 
+    the ideal gas heat capacity plus the departure).
 
     """
     kinks = []
     for chemical in chemicals:
-        eos = chemical.eos
-        kinks.extend([eos.Tsat(101325.), eos.Tc])
+        eos = chemical.energy_eos
+        Tb = eos.reference_temperature(101325.) if isinstance(eos, LeeKesler) else eos.Tsat(101325.)
+        kinks.extend([Tb, tmo.free_energy._liquid_heat_capacity_Tr_limit * eos.Tc])
     return kinks
 
 def pure_liquid_kinks(chemical, P):
     """
     Return temperatures where the energies of a pure liquid at P have kinks:
-    where the reference liquid switches and, below the critical temperature,
-    where the liquid extension starts (the heat capacity becomes constant).
+    where the reference liquid switches and where the liquid extension starts
+    (the heat capacity departure becomes constant).
 
     """
     kinks = liquid_reference_kinks([chemical])
-    eos = chemical.eos.to(chemical.eos.Tc, P)
+    eos = chemical.energy_eos
+    eos = eos.to(2. * eos.Tc, P)
     margin = tmo.free_energy.liquid_extension_margin(eos)
     if margin <= 0: kinks.append(tmo.free_energy.liquid_extension_anchor_pure_component(eos, margin).T)
     return kinks
@@ -94,9 +101,14 @@ def assert_cycle(H, S, V, T1, T2, P1, P2, rtol, kinks):
 
 # %% Pure chemicals
 
-def pure_liquid(ID):
+def pure_chemical(ID, lee_kesler):
     chemical = tmo.Chemical(ID)
-    eos = chemical.eos
+    if lee_kesler: chemical.reset_free_energies(LeeKesler([chemical.Tc], [chemical.Pc], [chemical.omega]))
+    return chemical
+
+def pure_liquid(ID, lee_kesler):
+    chemical = pure_chemical(ID, lee_kesler)
+    eos = chemical.energy_eos
     H = lambda T, P: chemical.H('l', T) + chemical.H_excess('l', T, P)
     S = lambda T, P: chemical.S('l', T) + chemical.S_excess('l', T, P)
     V = lambda T, P: eos.to(T, P).V_l # Pressure corrections are from the EOS
@@ -104,58 +116,88 @@ def pure_liquid(ID):
 
 def test_pure_liquid_cycles():
     # Compressed liquids (P > Psat) below the critical temperature
-    for ID, T1, T2, P1, P2 in [
-            ('Pentane', 320., 360., 10e5, 50e5),
-            ('Water', 350., 450., 20e5, 100e5),
-            ('Ethanol', 320., 400., 10e5, 50e5),
-            ('Propane', 260., 300., 15e5, 60e5), # Gas reference phase
-        ]:
-        chemical, H, S, V = pure_liquid(ID)
-        assert P1 > chemical.Psat(T2)
-        kinks = lambda P: pure_liquid_kinks(chemical, P)
-        assert_cycle(H, S, V, T1, T2, P1, P2, rtol=1e-4, kinks=kinks)
+    for lee_kesler in (False, True):
+        for ID, T1, T2, P1, P2 in [
+                ('Pentane', 320., 360., 10e5, 50e5),
+                ('Water', 350., 450., 20e5, 100e5),
+                ('Ethanol', 320., 400., 10e5, 50e5),
+                ('Propane', 260., 300., 15e5, 60e5), # Gas reference phase
+            ]:
+            chemical, H, S, V = pure_liquid(ID, lee_kesler)
+            assert P1 > chemical.Psat(T2)
+            kinks = lambda P: pure_liquid_kinks(chemical, P)
+            assert_cycle(H, S, V, T1, T2, P1, P2, rtol=1e-4, kinks=kinks)
 
 def test_pure_liquid_isobars():
     # Isobars through every regime of the liquid reference: below and across
     # the normal boiling point, across the saturation temperature at P
     # (hypothetical liquid below its vapor pressure), across the critical
     # temperature, and below 1 atm
-    for ID, T1, T2, P in [
-            ('Water', 300., 370., 101325.),
-            ('Water', 300., 500., 101325.),
-            ('Water', 380., 480., 5e5),
-            ('Water', 300., 400., 0.5e5),
-            ('Pentane', 280., 420., 10e5),
-            ('Pentane', 440., 520., 50e5),
-            ('Propane', 250., 400., 30e5),
-            ('Ethanol', 300., 480., 20e5),
-        ]:
-        chemical, H, S, V = pure_liquid(ID)
-        dH = H(T2, P) - H(T1, P)
-        Q = integral_T_dS(lambda T: S(T, P), T1, T2, pure_liquid_kinks(chemical, P))
-        assert_allclose(dH, Q, rtol=1e-4, err_msg=f'{ID} {T1}-{T2} K {P} Pa')
+    for lee_kesler in (False, True):
+        for ID, T1, T2, P in [
+                ('Water', 300., 370., 101325.),
+                ('Water', 300., 500., 101325.),
+                ('Water', 380., 480., 5e5),
+                ('Water', 300., 400., 0.5e5),
+                ('Pentane', 280., 420., 10e5),
+                ('Pentane', 440., 520., 50e5),
+                ('Propane', 250., 400., 30e5),
+                ('Ethanol', 300., 480., 20e5),
+            ]:
+            chemical, H, S, V = pure_liquid(ID, lee_kesler)
+            dH = H(T2, P) - H(T1, P)
+            Q = integral_T_dS(lambda T: S(T, P), T1, T2, pure_liquid_kinks(chemical, P))
+            assert_allclose(dH, Q, rtol=1e-4, err_msg=f'{ID} {T1}-{T2} K {P} Pa')
 
-# TODO: Fails near the critical temperature (1.4 J/mol enthalpy jump for pentane at Tc and 0.7 Pc)
-# def test_pure_liquid_continuity():
-#     # No jumps in enthalpy or entropy where the liquid reference switches: at
-#     # the normal boiling point, at the critical temperature (below and above
-#     # the critical pressure), and at the reference pressure along an isotherm
-#     eps = 1e-6
-#     for ID in ('Pentane', 'Water', 'Propane'):
-#         chemical, H, S, V = pure_liquid(ID)
-#         eos = chemical.eos
-#         Tb = eos.Tsat(101325.)
-#         for T, P in [(Tb, 50e5), (Tb, 101325.), (Tb, 0.5e5), (eos.Tc, 0.7 * eos.Pc), (eos.Tc, 1.5 * eos.Pc)]:
-#             assert_allclose(H(T + eps, P), H(T - eps, P), atol=1e-3, err_msg=f'{ID} T={T} P={P}')
-#             assert_allclose(S(T + eps, P), S(T - eps, P), atol=1e-5, err_msg=f'{ID} T={T} P={P}')
-#         for T in (0.7 * eos.Tc, 0.95 * eos.Tc):
-#             Psat = eos.Psat(T)
-#             assert_allclose(H(T, Psat * (1 + eps)), H(T, Psat * (1 - eps)), atol=1e-3, err_msg=f'{ID} T={T}')
-#             assert_allclose(S(T, Psat * (1 + eps)), S(T, Psat * (1 - eps)), atol=1e-5, err_msg=f'{ID} T={T}')
+def test_pure_liquid_continuity():
+    # No jumps in enthalpy or entropy where the liquid reference switches (at
+    # the normal boiling point and at the temperature limit of the liquid heat
+    # capacity model), at the critical temperature (below and above the
+    # critical pressure), and at the reference pressure along an isotherm
+    eps = 1e-6
+    for lee_kesler in (False, True):
+        for ID in ('Pentane', 'Water', 'Propane'):
+            chemical, H, S, V = pure_liquid(ID, lee_kesler)
+            eos = chemical.energy_eos
+            Tb, T_limit = liquid_reference_kinks([chemical])
+            for T, P in [(Tb, 50e5), (Tb, 101325.), (Tb, 0.5e5),
+                         (T_limit, 0.7 * eos.Pc), (T_limit, 1.5 * eos.Pc),
+                         (eos.Tc, 0.7 * eos.Pc), (eos.Tc, 1.5 * eos.Pc)]:
+                assert_allclose(H(T + eps, P), H(T - eps, P), atol=1e-2, err_msg=f'{ID} T={T} P={P}')
+                assert_allclose(S(T + eps, P), S(T - eps, P), atol=1e-4, err_msg=f'{ID} T={T} P={P}')
+            for T in (0.7 * eos.Tc, 0.85 * eos.Tc):
+                P = tmo.free_energy.get_liquid_reference_state(eos, T)[1]
+                assert_allclose(H(T, P * (1 + eps)), H(T, P * (1 - eps)), atol=1e-3, err_msg=f'{ID} T={T}')
+                assert_allclose(S(T, P * (1 + eps)), S(T, P * (1 - eps)), atol=1e-5, err_msg=f'{ID} T={T}')
+
+def test_pure_liquid_heat_capacity_near_critical_temperature():
+    # The heat capacity of the saturated liquid diverges at the critical
+    # point, but liquid heat capacity models do not. Above 0.9 times the
+    # critical temperature, the liquid follows the ideal gas heat capacity
+    # plus the departure instead, so the heat capacity remains positive at all
+    # pressures and is that of the EOS
+    dT = 1e-3
+    for lee_kesler in (False, True):
+        for ID in ('Pentane', 'Water', 'Ethanol', 'LacticAcid', 'CO2'):
+            chemical, H, S, V = pure_liquid(ID, lee_kesler)
+            eos = chemical.energy_eos
+            Tc = eos.Tc
+            for Pr in (0.5, 1.5, 5., 30.):
+                P = Pr * eos.Pc
+                for Tr in (0.85, 0.899, 0.901, 0.95, 0.97, 0.99, 0.999, 1.001, 1.05, 1.2):
+                    T = Tr * Tc
+                    Cn = (H(T + dT, P) - H(T - dT, P)) / (2. * dT)
+                    msg = f"{ID} {'Lee-Kesler ' if lee_kesler else ''}Tr={Tr} Pr={Pr}"
+                    assert Cn > 0, msg
+                    assert_allclose(T * (S(T + dT, P) - S(T - dT, P)) / (2. * dT), Cn, rtol=1e-5, err_msg=msg)
+                    eos_P = eos.to(T, P)
+                    if Tr > 0.9 and tmo.free_energy.liquid_extension_margin(eos_P) > 0:
+                        assert_allclose(Cn, chemical.Cn('g', T) + eos_P.Cp_dep_l, rtol=1e-5, err_msg=msg)
 
 def test_pure_reference_state():
-    for ID in ('Pentane', 'Water', 'Ethanol', 'Propane', 'Methane', 'Nitrogen'):
-        chemical = tmo.Chemical(ID)
+    for ID, lee_kesler in [(ID, lee_kesler) for lee_kesler in (False, True) 
+                           for ID in ('Pentane', 'Water', 'Ethanol', 'Propane', 'Methane', 'Nitrogen')]:
+        chemical = pure_chemical(ID, lee_kesler)
         phase = chemical.phase_ref
         T_ref = chemical.T_ref
         P_ref = chemical.P_ref
@@ -181,33 +223,37 @@ def test_pure_reference_state():
 
 # %% Mixtures
 
+def PR_thermo(IDs, energy):
+    chemicals = tmo.Chemicals(IDs, cache=True)
+    mixture = tmo.PR78Mixture.from_chemicals(chemicals, energy=energy)
+    return tmo.Thermo(chemicals, mixture, pkg='PR')
+
 def mixture_phase(thermo, phase, mol):
     mixture = thermo.mixture
     H = lambda T, P: mixture.H(phase, mol, T, P)
     S = lambda T, P: mixture.S(phase, mol, T, P)
-    if phase == 'g':
-        V = lambda T, P: mixture.V(phase, mol, T, P)
-    else: # Liquid volumes are from correlations; pressure corrections are from the EOS
-        def V(T, P):
-            eos, index, eos_index, eos_mol = mixture.eos_args(phase, mol, T, P)
-            return eos.V_l * eos_mol
+    def V(T, P): # Pressure corrections are from the EOS for departure energies
+        eos, index, eos_index, eos_mol = mixture.eos_args(phase, mol, T, P, energy=True)
+        return getattr(eos, 'V_' + phase) * eos_mol
     return mixture, H, S, V
 
 def test_EOS_mixture_cycles():
-    thermo = tmo.Thermo(['Propane', 'Butane', 'Pentane'], pkg='PR', cache=True)
-    mol = np.array([0.3, 0.4, 0.3])
-    for phase, T1, T2, P1, P2 in [
-            ('l', 280., 320., 30e5, 80e5),
-            ('l', 330., 350., 20e5, 30e5), # Propane above its saturation temperature
-            ('g', 400., 450., 5e5, 15e5),
-        ]:
-        mixture, H, S, V = mixture_phase(thermo, phase, mol)
-        for T in (T1, T2): # The mixture itself has a root in this phase
-            for P in (P1, P2): 
-                eos, index, eos_index, eos_mol = mixture.eos_args(phase, mol, T, P)
-                assert hasattr(eos, f'Z_{phase}')
-        kinks = lambda P: liquid_reference_kinks(thermo.chemicals)
-        assert_cycle(H, S, V, T1, T2, P1, P2, rtol=1e-4, kinks=kinks)
+    for energy in (None, 'Lee-Kesler'):
+        thermo = PR_thermo(['Propane', 'Butane', 'Pentane'], energy)
+        mol = np.array([0.3, 0.4, 0.3])
+        for phase, T1, T2, P1, P2 in [
+                ('l', 280., 320., 30e5, 80e5),
+                ('l', 330., 350., 20e5, 30e5), # Propane above its saturation temperature
+                ('g', 400., 450., 5e5, 15e5),
+            ]:
+            mixture, H, S, V = mixture_phase(thermo, phase, mol)
+            for T in (T1, T2): # The mixture itself has a root in this phase
+                for P in (P1, P2): 
+                    eos, index, eos_index, eos_mol = mixture.eos_args(phase, mol, T, P, energy=True)
+                    assert hasattr(eos, f'Z_{phase}')
+                    if phase == 'l': assert tmo.free_energy.liquid_extension_margin(eos) > 0
+            kinks = lambda P: liquid_reference_kinks(thermo.chemicals)
+            assert_cycle(H, S, V, T1, T2, P1, P2, rtol=1e-4, kinks=kinks)
 
 def assert_heat_capacity(mixture, phase, mol, T, P):
     """Check that the heat capacity is the temperature derivative of enthalpy."""
@@ -218,13 +264,13 @@ def assert_heat_capacity(mixture, phase, mol, T, P):
 def test_mixture_heat_capacity_and_energy_balance():
     # Heat capacity is the temperature derivative of enthalpy, and solving
     # temperature from enthalpy returns the original state
-    for pkg, IDs, mol, states in [
-            ('PR', ['Propane', 'Butane', 'Pentane'], [0.3, 0.4, 0.3],
-             [('l', 300., 30e5), ('l', 340., 20e5), ('g', 420., 10e5)]),
-            ('Dortmund-UNIFAC', ['Ethanol', 'Water'], [0.4, 0.6],
+    EOS_states = [('l', 300., 30e5), ('l', 340., 20e5), ('g', 420., 10e5)]
+    for thermo, mol, states in [
+            (PR_thermo(['Propane', 'Butane', 'Pentane'], None), [0.3, 0.4, 0.3], EOS_states),
+            (PR_thermo(['Propane', 'Butane', 'Pentane'], 'Lee-Kesler'), [0.3, 0.4, 0.3], EOS_states),
+            (tmo.Thermo(['Ethanol', 'Water'], pkg='Dortmund-UNIFAC', cache=True), [0.4, 0.6],
              [('l', 330., 101325.)]),
         ]:
-        thermo = tmo.Thermo(IDs, pkg=pkg, cache=True)
         mixture = thermo.mixture
         mol = np.array(mol)
         for phase, T, P in states:
@@ -248,46 +294,140 @@ def test_extended_mixture_liquid():
     # constant heat capacity: isobars through the limit are consistent 
     # (dH = T dS = Cn dT), enthalpy and heat capacity are continuous at the 
     # limit, and the heat capacity remains positive
-    thermo = tmo.Thermo(['Propane', 'Butane', 'Pentane'], pkg='PR', cache=True)
-    mixture = thermo.mixture
-    mol = np.array([0.3, 0.4, 0.3])
-    H = lambda T, P: mixture.H('l', mol, T, P)
-    S = lambda T, P: mixture.S('l', mol, T, P)
-    for P in (101325., 10e5, 50e5): # Below and above the mechanical critical pressure
-        eos = mixture.eos_args('l', mol, 600., P)[0]
-        T_a = mixture.liquid_extension_anchor(eos).T
-        T1, T2 = T_a - 30, T_a + 60
-        kinks = [T_a, *liquid_reference_kinks(thermo.chemicals)]
-        dH = H(T2, P) - H(T1, P)
-        assert_allclose(dH, integral_T_dS(lambda T: S(T, P), T1, T2, kinks), rtol=1e-4)
-        eps = 1e-6
-        assert_allclose(H(T_a + eps, P), H(T_a - eps, P), atol=1e-2)
-        assert_allclose(mixture.Cn('l', mol, T_a + eps, P), mixture.Cn('l', mol, T_a - eps, P), rtol=1e-4)
-        for T in (T1, T_a + 1, T2): 
-            assert mixture.Cn('l', mol, T, P) > 0
+    for energy in (None, 'Lee-Kesler'):
+        thermo = PR_thermo(['Propane', 'Butane', 'Pentane'], energy)
+        mixture = thermo.mixture
+        mol = np.array([0.3, 0.4, 0.3])
+        H = lambda T, P: mixture.H('l', mol, T, P)
+        S = lambda T, P: mixture.S('l', mol, T, P)
+        for P in (101325., 10e5, 50e5): # Below and above the mechanical critical pressure
+            eos = mixture.eos_args('l', mol, 600., P, energy=True)[0]
+            T_a = mixture.liquid_extension_anchor(eos).T
+            T1, T2 = T_a - 30, T_a + 60
+            kinks = [T_a, *liquid_reference_kinks(thermo.chemicals)]
+            dH = H(T2, P) - H(T1, P)
+            assert_allclose(dH, integral_T_dS(lambda T: S(T, P), T1, T2, kinks), rtol=1e-4)
+            eps = 1e-6
+            assert_allclose(H(T_a + eps, P), H(T_a - eps, P), atol=1e-2)
+            assert_allclose(mixture.Cn('l', mol, T_a + eps, P), mixture.Cn('l', mol, T_a - eps, P), rtol=1e-4)
+            for T in (T1, T_a + 1, T2): 
+                assert mixture.Cn('l', mol, T, P) > 0
+                assert_heat_capacity(mixture, 'l', mol, T, P)
+
+def test_extended_liquid_mixture_with_light_gases():
+    # Light gases lower the critical temperature of a cubic EOS at a fixed 
+    # composition well below the molar average of the critical temperatures. 
+    # The limit of the liquid branch is still found, and enthalpy, entropy, 
+    # and heat capacity remain consistent (dH = T dS = Cn dT)
+    for energy in (None, 'Lee-Kesler'):
+        thermo = PR_thermo(['Water', 'Octane', 'Hexadecane', 'N2', 'H2'], energy)
+        mixture = thermo.mixture
+        for mol, T, P in [([0.25, 0., 0., 0.49, 0.26], 374., 534e3),
+                          ([0.1, 0.1, 0.4, 0., 0.4], 473., 121e3)]:
+            mol = np.array(mol)
+            eos = mixture.eos_args('l', mol, T, P, energy=True)[0]
+            assert mixture.liquid_extension_anchor(eos).T < T
+            Cn = mixture.Cn('l', mol, T, P)
+            assert Cn > 0
             assert_heat_capacity(mixture, 'l', mol, T, P)
+            dT = 1e-3
+            dS_dT = (mixture.S('l', mol, T + dT, P) - mixture.S('l', mol, T - dT, P)) / (2 * dT)
+            assert_allclose(T * dS_dT, Cn, rtol=1e-6)
+
+def test_zero_pressure_liquid_root_of_cubic_EOS():
+    # A cubic EOS has a liquid root at zero pressure only if a_alpha / RT is 
+    # at least delta + 2b + 2 sqrt(b^2 + b delta + epsilon), which gives the 
+    # lower temperature of the search for the limit of the liquid branch
+    chemicals = tmo.Chemicals(['Water', 'Hexadecane', 'N2', 'H2'], cache=True)
+    P = 1e-3
+    for Mixture in (tmo.PR78Mixture, tmo.SRKMixture, tmo.VDWMixture, tmo.PRTranslatedConsistentMixture):
+        mixture = Mixture.from_chemicals(chemicals)
+        for mol in ([0.1, 0.4, 0.1, 0.4], [0.25, 0., 0.49, 0.26]):
+            eos = mixture.eos_args('l', np.array(mol), 300., P, energy=True)[0]
+            at = lambda T: eos.to_TP_zs(T=T, P=P, zs=eos.zs, fugacities=False)
+            b = eos.b
+            delta = eos.delta
+            a_alpha_over_RT = delta + 2. * b + 2. * (b * b + b * delta + eos.epsilon) ** 0.5
+            T = flx.IQ_interpolation(lambda T: at(T).a_alpha / (R * T) - a_alpha_over_RT, 30., 1000.)
+            assert hasattr(at(0.99 * T), 'V_l')
+            assert not hasattr(at(1.01 * T), 'V_l')
+
+def test_partial_molar_departure_enthalpies():
+    # Partial molar departure enthalpies add up to the departure enthalpy of
+    # the mixture, including liquids beyond the limit of the liquid branch
+    # and dense gases whose only root is liquid-like
+    for energy in (None, 'Lee-Kesler'):
+        thermo = PR_thermo(['Water', 'LacticAcid', 'Hexadecane', 'N2', 'H2'], energy)
+        mixture = thermo.mixture
+        for phase, mol, T, P in [('l', [0.3, 0.1, 0.6, 0., 0.], 350., 101325.),
+                                 ('l', [0.1, 0., 0.5, 0., 0.4], 473., 121e3),
+                                 ('g', [0.3, 0., 0., 0.5, 0.2], 500., 10e5),
+                                 ('g', [0.4, 0.4, 0., 0.2, 0.], 322., 240e5)]:
+            mol = np.array(mol)
+            H_dep = mixture.H(phase, mol, T, P) - mixture.H_ideal(phase, mol, T, P)
+            assert_allclose(mol @ mixture.dh_dep_dzs(phase, mol, T, P), H_dep, rtol=1e-9, atol=1e-6)
+
+def test_extended_liquid_above_reference_acentric_factor():
+    # With an acentric factor above that of the Lee-Kesler reference fluid, 
+    # the simple fluid has a negative weight and the departure heat capacity
+    # turns negative approaching its spinodal. The liquid extension starts 
+    # before then: isobars through the limit are consistent, enthalpy is 
+    # continuous, and the heat capacity remains positive
+    thermo = PR_thermo(['Ethanol', 'LacticAcid'], 'Lee-Kesler')
+    mixture = thermo.mixture
+    for mol in (np.array([1., 0.]), np.array([0.5, 0.5])):
+        H = lambda T, P: mixture.H('l', mol, T, P)
+        S = lambda T, P: mixture.S('l', mol, T, P)
+        for P in (101325., 20e5):
+            eos = mixture.eos_args('l', mol, 800., P, energy=True)[0]
+            assert eos.omega > tmo.lee_kesler.omega_reference
+            eos_a = mixture.liquid_extension_anchor(eos)
+            T_a = eos_a.T
+            assert eos_a.stiffness_l > tmo.free_energy._liquid_extension_stiffness_limit
+            assert_allclose(eos_a.Cp_dep_l, 0., atol=1e-6)
+            T1, T2 = T_a - 20, T_a + 15
+            kinks = [T_a, *liquid_reference_kinks(thermo.chemicals)]
+            dH = H(T2, P) - H(T1, P)
+            assert_allclose(dH, integral_T_dS(lambda T: S(T, P), T1, T2, kinks), rtol=1e-4)
+            eps = 1e-6
+            assert_allclose(H(T_a + eps, P), H(T_a - eps, P), atol=1e-2)
+            for T in (T1, T_a + 1, T2):
+                assert mixture.Cn('l', mol, T, P) > 0
+                assert_heat_capacity(mixture, 'l', mol, T, P)
 
 def test_mixture_pure_component_limit():
     # A mixture of a single component gives the pure chemical enthalpy and
-    # entropy, including compressed, saturated, and superheated liquids below Tc
-    thermo = tmo.Thermo(['Propane', 'Pentane', 'Water'], pkg='PR', cache=True)
-    mixture = thermo.mixture
-    for i, chemical in enumerate(thermo.chemicals.tuple):
-        mol = np.zeros(3)
-        mol[i] = 1
-        Tc = chemical.eos.Tc
-        for phase, T, P in [('l', 0.65 * Tc, 101325.), ('l', 0.75 * Tc, 0.5 * chemical.Psat(0.75 * Tc)),
-                            ('l', 0.85 * Tc, 2 * chemical.Psat(0.85 * Tc)), ('g', 1.1 * Tc, 10e5)]:
-            H = chemical.H(phase, T, P) + chemical.H_excess(phase, T, P)
-            S = chemical.S(phase, T, P) + chemical.S_excess(phase, T, P)
-            assert_allclose(mixture.H(phase, mol, T, P), H, atol=1e-2, err_msg=f'{chemical} {phase} {T} K {P} Pa')
-            assert_allclose(mixture.S(phase, mol, T, P), S, atol=1e-4, err_msg=f'{chemical} {phase} {T} K {P} Pa')
+    # entropy, including compressed, saturated, and superheated liquids below
+    # and above the critical temperature
+    for energy in (None, 'Lee-Kesler'):
+        thermo = PR_thermo(['Propane', 'Pentane', 'Water'], energy)
+        mixture = thermo.mixture
+        for i, chemical in enumerate(thermo.chemicals.tuple):
+            assert isinstance(chemical.energy_eos, LeeKesler) == (energy == 'Lee-Kesler')
+            mol = np.zeros(3)
+            mol[i] = 1
+            Tc = chemical.eos.Tc
+            for phase, T, P in [('l', 0.65 * Tc, 101325.), ('l', 0.75 * Tc, 0.5 * chemical.Psat(0.75 * Tc)),
+                                ('l', 0.85 * Tc, 2 * chemical.Psat(0.85 * Tc)), ('g', 1.1 * Tc, 10e5),
+                                ('l', 0.97 * Tc, 0.5 * chemical.Pc), ('l', 0.97 * Tc, 2 * chemical.Pc),
+                                ('l', 1.1 * Tc, 2 * chemical.Pc), ('l', 1.3 * Tc, 0.5 * chemical.Pc)]:
+                H = chemical.H(phase, T, P) + chemical.H_excess(phase, T, P)
+                S = chemical.S(phase, T, P) + chemical.S_excess(phase, T, P)
+                assert_allclose(mixture.H(phase, mol, T, P), H, atol=1e-2, err_msg=f'{chemical} {phase} {T} K {P} Pa')
+                assert_allclose(mixture.S(phase, mol, T, P), S, atol=1e-4, err_msg=f'{chemical} {phase} {T} K {P} Pa')
 
 if __name__ == '__main__':
     test_pure_liquid_cycles()
+    test_pure_liquid_isobars()
+    test_pure_liquid_continuity()
+    test_pure_liquid_heat_capacity_near_critical_temperature()
     test_pure_reference_state()
     test_EOS_mixture_cycles()
     test_mixture_heat_capacity_and_energy_balance()
     test_activity_coefficient_mixture_isobar()
     test_extended_mixture_liquid()
+    test_extended_liquid_mixture_with_light_gases()
+    test_zero_pressure_liquid_root_of_cubic_EOS()
+    test_partial_molar_departure_enthalpies()
+    test_extended_liquid_above_reference_acentric_factor()
     test_mixture_pure_component_limit()

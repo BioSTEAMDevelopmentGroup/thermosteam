@@ -15,6 +15,7 @@ import pytest
 import numpy as np
 import thermosteam as tmo
 from thermosteam import equilibrium as eq
+from thermosteam.equilibrium.unifac import get_interaction_parameters
 from thermo import unifac as tu
 from thermo import CEOSLiquid, eos_mix
 from thermo.interaction_parameters import IPDB
@@ -116,6 +117,77 @@ def test_group_activity_coefficients_with_missing_groups():
                         rtol=1e-6, atol=1e-12, err_msg=msg)
         assert_allclose(gamma.f_der2_T(x, T, *args), central_difference(f_der_T, T, 1e-3),
                         rtol=1e-6, atol=1e-12, err_msg=msg)
+
+def test_VTPR_group_activity_coefficients():
+    # Only the residual term of UNIFAC (thermo version 3)
+    for IDs, x, T in [*get_group_cases(), (['CO2', 'Cyclohexane', 'Methane'], [0.2, 0.7, 0.1], 280.)]:
+        chemicals = tmo.Chemicals(IDs, cache=True)
+        x = np.array(x)
+        gamma = eq.VTPRGroupActivityCoefficients(chemicals)
+        ref = tu.UNIFAC.from_subgroups(
+            T=T, xs=x.tolist(), chemgroups=[dict(i.VTPR) for i in chemicals],
+            subgroups=tu.VTPRSG, interaction_data=get_interaction_parameters('VTPRIP'), version=3,
+        )
+        gammas = np.array(ref.gammas())
+        dlngammas_dT = np.array(ref.dgammas_dT()) / gammas
+        d2lngammas_dT2 = np.array(ref.d2lngammas_dT2())
+        args = gamma.args
+        assert_allclose(gamma(x, T), gammas, rtol=1e-12, err_msg=str(IDs))
+        assert_allclose(gamma.f_der_T(x, T, *args), gammas * dlngammas_dT, rtol=1e-10, err_msg=str(IDs))
+        assert_allclose(
+            gamma.f_der2_T(x, T, *args),
+            gammas * (d2lngammas_dT2 + dlngammas_dT * dlngammas_dT),
+            rtol=1e-10, err_msg=str(IDs),
+        )
+
+def test_UMRPRU_group_activity_coefficients():
+    # The residual term of UNIFAC with temperature dependent interaction
+    # parameters (thermo version 2) and the Staverman-Guggenheim part of the
+    # combinatorial term
+    for IDs, x, T in [*get_group_cases(), (['CO2', 'Cyclohexane', 'Methane'], [0.2, 0.7, 0.1], 280.)]:
+        chemicals = tmo.Chemicals(IDs, cache=True)
+        x = np.array(x)
+        gamma = eq.UMRPRUGroupActivityCoefficients(chemicals)
+        ref = tu.UNIFAC.from_subgroups(
+            T=T, xs=x.tolist(), chemgroups=[dict(i.UMRPRU) for i in chemicals],
+            subgroups=eq.unifac.UMRPRUSG, interaction_data=get_interaction_parameters('UMRPRUIP'), version=2,
+        )
+        rs = np.array(ref.rs)
+        qs = np.array(ref.qs)
+        V_over_F = (rs / (x * rs).sum()) / (qs / (x * qs).sum())
+        gammas = np.exp(np.array(ref.lngammas_r()) - 5. * qs * (1. - V_over_F + np.log(V_over_F)))
+        dlngammas_dT = np.array(ref.dgammas_dT()) / np.array(ref.gammas())
+        d2lngammas_dT2 = np.array(ref.d2lngammas_dT2())
+        args = gamma.args
+        assert_allclose(gamma(x, T), gammas, rtol=1e-12, err_msg=str(IDs))
+        assert_allclose(gamma.f_der_T(x, T, *args), gammas * dlngammas_dT, rtol=1e-10, err_msg=str(IDs))
+        assert_allclose(
+            gamma.f_der2_T(x, T, *args),
+            gammas * (d2lngammas_dT2 + dlngammas_dT * dlngammas_dT),
+            rtol=1e-10, err_msg=str(IDs),
+        )
+
+def test_UMRPRU_interaction_parameters():
+    # Interaction parameters are given at a reference temperature of 298.15 K:
+    # psi = exp(-[A + B*(T - 298.15) + C*(T - 298.15)^2] / T)
+    chemicals = tmo.Chemicals(['Methane', 'Water'], cache=True)
+    gamma = eq.UMRPRUGroupActivityCoefficients(chemicals)
+    T = 350.
+    dT = T - 298.15
+    # Parameters of CH4 (main group 57) and water (main group 7)
+    psis = np.exp(-np.array([
+        642.84 + 5.1182 * dT - 0.013506 * dT * dT, # Water-CH4
+        1439.17 - 6.87672 * dT + 0.018497 * dT * dT, # CH4-water
+    ]) / T)
+    abc = np.array([get_interaction_parameters('UMRPRUIP')[i][j] for i, j in ((7, 57), (57, 7))])
+    assert_allclose(np.exp(-abc[:, 0] / T - abc[:, 1] - abc[:, 2] * T), psis, rtol=1e-12)
+    # Infinite dilution activity coefficients of a binary mixture of molecules 
+    # with one group each: ln(gamma_1) = ln(gamma_1,SG) + Q_1*(1 - ln(psi_21) - psi_12)
+    q = np.array([1.124, 1.4])
+    r = np.array([1.129, 0.92])
+    V_over_F = (r[0] / r[1]) / (q[0] / q[1])
+    lngamma = -5. * q[0] * (1. - V_over_F + np.log(V_over_F)) + q[0] * (1. - np.log(psis[0]) - psis[1])
+    assert_allclose(np.log(gamma(np.array([0., 1.]), T)[0]), lngamma, rtol=1e-12)
 
 def test_NIST_activity_coefficients():
     Water, Ethanol = chemicals = tmo.Chemicals(['Water', 'Ethanol'])
@@ -224,6 +296,9 @@ def test_eos_activity_coefficients_pickle():
 if __name__ == '__main__':
     test_group_activity_coefficients()
     test_group_activity_coefficients_with_missing_groups()
+    test_VTPR_group_activity_coefficients()
+    test_UMRPRU_group_activity_coefficients()
+    test_UMRPRU_interaction_parameters()
     test_NIST_activity_coefficients()
     test_ideal_activity_coefficients()
     test_eos_activity_coefficients()

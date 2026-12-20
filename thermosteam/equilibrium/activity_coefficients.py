@@ -17,8 +17,7 @@
 """
 import numpy as np
 from warnings import warn
-from thermo import unifac as thermo_unifac
-from .unifac import DOUFSG, UFSG, NISTUFSG, PSRKSG
+from .unifac import DOUFSG, UFSG, NISTUFSG, PSRKSG, VTPRSG, UMRPRUSG, get_interaction_parameters
 from numba import njit, prange
 from .ideal import ideal
 import thermosteam as tmo
@@ -33,6 +32,8 @@ __all__ = ('ActivityCoefficients',
            'UNIFACActivityCoefficients',
            'UNIFAC2ActivityCoefficients',
            'PSRKActivityCoefficients',
+           'VTPRGroupActivityCoefficients',
+           'UMRPRUGroupActivityCoefficients',
            'ModifiedUNIFACActivityCoefficients',
            'DortmundActivityCoefficients',
            'ModifiedUNIFAC2ActivityCoefficients',
@@ -115,6 +116,12 @@ def loggammacs_modified_UNIFAC(qs, rs, rs_p, x):
     Vs_over_Fs = Vs/Fs
     Vs_p = rs_p/r_pnet
     return 1. - Vs_p + np.log(Vs_p) - 5.*qs*(1. - Vs_over_Fs + np.log(Vs_over_Fs))
+
+@njit(cache=True)
+def loggammacs_UMRPRU(qs, rs, x):
+    # Only the Staverman-Guggenheim part of the combinatorial term of UNIFAC
+    Vs_over_Fs = (rs / np.dot(x, rs)) / (qs / np.dot(x, qs))
+    return -5.*qs*(1. - Vs_over_Fs + np.log(Vs_over_Fs))
 
 @njit(cache=True)
 def psi_abc(T, abc):
@@ -211,6 +218,41 @@ def gamma_modified_UNIFAC(x, T, interactions,
             value = gamma_sub[i]
             if np.isnan(value): continue
             gamma[j] = value
+    return gamma
+
+@njit(cache=True)
+def gamma_VTPR(x, T, interactions,
+               group_psis, group_mask, qs, rs,
+               chem_Qs, chem_Qfractions, index, P=None):
+    gamma = np.ones(x.size)
+    x_sub = x[index]
+    xsum = x_sub.sum()
+    if xsum:
+        x_sub = x_sub / xsum
+        psis = psi_abc(T, interactions.copy())
+        gamma_sub = group_activity_coefficients(
+            x_sub, chem_Qs,
+            np.zeros(index.size), # Only the residual term of UNIFAC
+            psis, chem_Qfractions, np.where(group_mask, psis, 0.)
+        )
+        gamma[index] = np.where(np.isnan(gamma_sub), 1., gamma_sub)
+    return gamma
+
+@njit(cache=True)
+def gamma_UMRPRU(x, T, interactions,
+                 group_psis, group_mask, qs, rs,
+                 chem_Qs, chem_Qfractions, index, P=None):
+    gamma = np.ones(x.size)
+    x_sub = x[index]
+    xsum = x_sub.sum()
+    if xsum:
+        x_sub = x_sub / xsum
+        psis = psi_abc(T, interactions.copy())
+        gamma_sub = group_activity_coefficients(
+            x_sub, chem_Qs, loggammacs_UMRPRU(qs, rs, x_sub),
+            psis, chem_Qfractions, np.where(group_mask, psis, 0.)
+        )
+        gamma[index] = np.where(np.isnan(gamma_sub), 1., gamma_sub)
     return gamma
 
 # %% Analytical derivatives of group activity coefficients
@@ -356,6 +398,36 @@ def gamma_modified_UNIFAC_derivative(x, T, interactions, group_mask, qs, rs,
     return dgamma
 
 @njit(cache=True)
+def gamma_VTPR_derivative(x, T, interactions, group_mask, qs, rs,
+                          chem_Qs, chem_Qfractions, index, order):
+    dgamma = np.zeros(x.size)
+    x_sub = x[index]
+    xsum = x_sub.sum()
+    if xsum:
+        x_sub = x_sub / xsum
+        psis, dpsis, d2psis = psi_abc_derivatives(T, interactions)
+        group_gamma_derivative(
+            dgamma, x_sub, psis, dpsis, d2psis, group_mask, chem_Qs,
+            chem_Qfractions, index, np.zeros(index.size), order
+        )
+    return dgamma
+
+@njit(cache=True)
+def gamma_UMRPRU_derivative(x, T, interactions, group_mask, qs, rs,
+                            chem_Qs, chem_Qfractions, index, order):
+    dgamma = np.zeros(x.size)
+    x_sub = x[index]
+    xsum = x_sub.sum()
+    if xsum:
+        x_sub = x_sub / xsum
+        psis, dpsis, d2psis = psi_abc_derivatives(T, interactions)
+        group_gamma_derivative(
+            dgamma, x_sub, psis, dpsis, d2psis, group_mask, chem_Qs,
+            chem_Qfractions, index, loggammacs_UMRPRU(qs, rs, x_sub), order
+        )
+    return dgamma
+
+@njit(cache=True)
 def gamma_UNIFAC_der_T(x, T, interactions, group_psis, group_mask, qs, rs,
                        chem_Qs, chem_Qfractions, index, P=None):
     return gamma_UNIFAC_derivative(x, T, interactions, group_mask, qs, rs,
@@ -378,6 +450,30 @@ def gamma_PSRK_der2_T(x, T, interactions, group_psis, group_mask, qs, rs,
                       chem_Qs, chem_Qfractions, index, P=None):
     return gamma_PSRK_derivative(x, T, interactions, group_mask, qs, rs,
                                  chem_Qs, chem_Qfractions, index, 2)
+
+@njit(cache=True)
+def gamma_VTPR_der_T(x, T, interactions, group_psis, group_mask, qs, rs,
+                     chem_Qs, chem_Qfractions, index, P=None):
+    return gamma_VTPR_derivative(x, T, interactions, group_mask, qs, rs,
+                                 chem_Qs, chem_Qfractions, index, 1)
+
+@njit(cache=True)
+def gamma_VTPR_der2_T(x, T, interactions, group_psis, group_mask, qs, rs,
+                      chem_Qs, chem_Qfractions, index, P=None):
+    return gamma_VTPR_derivative(x, T, interactions, group_mask, qs, rs,
+                                 chem_Qs, chem_Qfractions, index, 2)
+
+@njit(cache=True)
+def gamma_UMRPRU_der_T(x, T, interactions, group_psis, group_mask, qs, rs,
+                       chem_Qs, chem_Qfractions, index, P=None):
+    return gamma_UMRPRU_derivative(x, T, interactions, group_mask, qs, rs,
+                                   chem_Qs, chem_Qfractions, index, 1)
+
+@njit(cache=True)
+def gamma_UMRPRU_der2_T(x, T, interactions, group_psis, group_mask, qs, rs,
+                        chem_Qs, chem_Qfractions, index, P=None):
+    return gamma_UMRPRU_derivative(x, T, interactions, group_mask, qs, rs,
+                                   chem_Qs, chem_Qfractions, index, 2)
 
 @njit(cache=True)
 def gamma_modified_UNIFAC_der_T(x, T, interactions, group_psis, group_mask, qs, rs,
@@ -515,7 +611,7 @@ class GroupActivityCoefficients(ActivityCoefficients):
         self._chem_Qfractions = cQfs = chem_Qs/chem_Qs.sum(1, keepdims=True)
         all_interactions = self.all_interactions
         if isinstance(all_interactions, str): # Load on demand
-            all_interactions = getattr(thermo_unifac, all_interactions)
+            all_interactions = get_interaction_parameters(all_interactions)
         N_groups = len(all_groups)
         group_shape = (N_groups, N_groups)
         no_interaction = self._no_interaction
@@ -695,6 +791,105 @@ class PSRKActivityCoefficients(UNIFACActivityCoefficients):
     @property
     def f_der2_T(self):
         return gamma_PSRK_der2_T
+
+
+class VTPRGroupActivityCoefficients(GroupActivityCoefficients):
+    """
+    Create a VTPRGroupActivityCoefficients object that estimates activity
+    coefficients using only the residual term of the UNIFAC group
+    contribution method with VTPR (volume translated Peng-Robinson) groups
+    and interaction parameters [1]_ when called with a composition and a
+    temperature (K). These activity coefficients give the excess Gibbs
+    energy in the mixing rule of the VTPR equation of state 
+    (:class:`~thermosteam.equilibrium.gibbs_excess_eos.VTPR`).
+
+    Parameters
+    ----------
+
+    chemicals : Iterable[:class:`~thermosteam.Chemical`]
+
+    Examples
+    --------
+    >>> import thermosteam as tmo
+    >>> chemicals = tmo.Chemicals(['Water', 'Ethanol'], cache=True)
+    >>> Gamma = tmo.equilibrium.VTPRGroupActivityCoefficients(chemicals)
+    >>> Gamma([0.5, 0.5], 350.)
+    array([1.654, 1.312])
+
+    References
+    ----------
+    .. [1] Schmid, B.; Schedemann, A.; Gmehling, J. Extension of the VTPR
+       Group Contribution Equation of State: Group Interaction Parameters
+       for Additional 192 Group Combinations and Typical Results. Ind. Eng.
+       Chem. Res. 2014, 53 (8), 3393-3405.
+
+    """
+    __slots__ = ()
+    all_subgroups = VTPRSG
+    all_interactions = 'VTPRIP'
+    group_name = 'VTPR'
+
+    @property
+    def f(self):
+        return gamma_VTPR
+
+    @property
+    def f_der_T(self):
+        return gamma_VTPR_der_T
+
+    @property
+    def f_der2_T(self):
+        return gamma_VTPR_der2_T
+
+
+class UMRPRUGroupActivityCoefficients(GroupActivityCoefficients):
+    """
+    Create a UMRPRUGroupActivityCoefficients object that estimates activity
+    coefficients using the residual term and the Staverman-Guggenheim part
+    of the combinatorial term of the UNIFAC group contribution method with 
+    UMR-PRU (universal mixing rule Peng-Robinson UNIFAC) groups and 
+    interaction parameters [1]_ when called with a composition and a
+    temperature (K). These activity coefficients give the excess Gibbs
+    energy in the mixing rule of the UMR-PRU equation of state 
+    (:class:`~thermosteam.equilibrium.gibbs_excess_eos.UMRPRU`).
+
+    Parameters
+    ----------
+
+    chemicals : Iterable[:class:`~thermosteam.Chemical`]
+
+    Examples
+    --------
+    >>> import thermosteam as tmo
+    >>> chemicals = tmo.Chemicals(['Water', 'Ethanol'], cache=True)
+    >>> Gamma = tmo.equilibrium.UMRPRUGroupActivityCoefficients(chemicals)
+    >>> Gamma([0.5, 0.5], 350.)
+    array([1.778, 1.306])
+
+    References
+    ----------
+    .. [1] Voutsas, E.; Magoulas, K.; Tassios, D. Universal Mixing Rule for
+       Cubic Equations of State Applicable to Symmetric and Asymmetric
+       Systems: Results with the Peng-Robinson Equation of State. Ind. Eng.
+       Chem. Res. 2004, 43 (19), 6238-6246.
+
+    """
+    __slots__ = ()
+    all_subgroups = UMRPRUSG
+    all_interactions = 'UMRPRUIP'
+    group_name = 'UMRPRU'
+
+    @property
+    def f(self):
+        return gamma_UMRPRU
+
+    @property
+    def f_der_T(self):
+        return gamma_UMRPRU_der_T
+
+    @property
+    def f_der2_T(self):
+        return gamma_UMRPRU_der2_T
 
 
 class ModifiedUNIFACActivityCoefficients(GroupActivityCoefficients):
@@ -1210,6 +1405,8 @@ activity_coefficient_classes = (
     UNIFACActivityCoefficients,
     UNIFAC2ActivityCoefficients,
     PSRKActivityCoefficients,
+    VTPRGroupActivityCoefficients,
+    UMRPRUGroupActivityCoefficients,
     ModifiedUNIFACActivityCoefficients,
     ModifiedUNIFAC2ActivityCoefficients,
     NISTActivityCoefficients,

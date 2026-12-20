@@ -295,14 +295,14 @@ def test_reactive_phase_equilibrium_with_kinetics():
     liq_new = tmo.Stream(flow=stream.imol['l'].copy(), T=360, P=101325)
     dliq = rxn.conversion(liq_new)
     assert_allclose(stream.F_mass, F_mass)
-    assert_allclose(stream.mol, mol_original + dliq, atol=1e-2, rtol=1e-6)
+    assert_allclose(stream.mol, mol_original + dliq, atol=1e-9, rtol=1e-6)
     rxn(stream)
     assert_allclose(
         stream.mol,
-        [0.0027372232703874026,
-         0.9972627767296126,
-         2.0027372232703873,
-         4.997262776729612],
+        [0.0007410540383631155,
+         0.9992589459616369,
+         2.000741054038363,
+         4.999258945961637],
         atol=1e-3,
         rtol=1e-3,
     )
@@ -314,19 +314,19 @@ def test_reactive_phase_equilibrium_with_kinetics():
     stream.vle(T=T, P=P, liquid_conversion=rxn)
     assert_allclose(
         stream.imol['l'],
-        [0.0025656299861595427,
-         0.9953743460341485,
-         0.8534956958780036,
-         1.814963260010252],
+        [0.0003217066251995419,
+         0.9977636360424719,
+         0.8527522568126811,
+         1.8154549147227135],
         rtol=1e-3,
         atol=1e-3,
     )
     assert_allclose(
         stream.imol['g'],
-        [0.0001715932842278598,
-         0.0018884306954640294,
-         1.1492415273923837,
-         3.18229951671936],
+        [2.1532296204791153e-05,
+         0.001893125036123813,
+         1.1475909821087233,
+         3.184201846355882],
         rtol=1e-3,
         atol=1e-3,
     )
@@ -338,19 +338,19 @@ def test_reactive_phase_equilibrium_with_kinetics():
     stream.vle(V=V, P=P, liquid_conversion=rxn)
     assert_allclose(
         stream.imol['l'],
-        [0.002565629805882328,
-         0.9953743462470112,
-         0.853495772294828,
-         1.8149631824466637],
+        [0.000321706625199543,
+         0.9977636360424719,
+         0.8527522568126842,
+         1.8154549147227081],
         rtol=1e-3,
         atol=1e-3,
     )
     assert_allclose(
         stream.imol['g'],
-        [0.0001715933162454465,
-         0.0018884306308610292,
-         1.1492414508272997,
-         3.1822995944312087],
+        [2.1532296204790777e-05,
+         0.0018931250361238195,
+         1.1475909821087202,
+         3.1842018463558874],
         rtol=1e-3,
         atol=1e-3,
     )
@@ -360,19 +360,19 @@ def test_reactive_phase_equilibrium_with_kinetics():
     stream.vle(V=V, T=T, liquid_conversion=rxn)
     assert_allclose(
         stream.imol['l'],
-        [0.0025656303993929954,
-         0.9953743433287133,
-         0.853495226089156,
-         1.814961876362787],
+        [0.0003217066251995418,
+         0.9977636360424719,
+         0.8527522568126833,
+         1.8154549147227117],
         rtol=1e-3,
         atol=1e-3,
     )
     assert_allclose(
         stream.imol['g'],
-        [0.0001715935470026392,
-         0.0018884327248910547,
-         1.1492419978572395,
-         3.1823008996908175],
+        [2.1532296204790797e-05,
+         0.001893125036123813,
+         1.1475909821087211,
+         3.184201846355884],
         rtol=1e-3,
         atol=1e-3,
     )
@@ -382,19 +382,19 @@ def test_reactive_phase_equilibrium_with_kinetics():
     stream.vle(H=H, P=P, liquid_conversion=rxn)
     assert_allclose(
         stream.imol['l'],
-        [0.0025656298107399112,
-         0.995374346155454,
-         0.853495769770851,
-         1.814963176478684],
+        [0.0003217066251995394,
+         0.9977636360424678,
+         0.8527522568126865,
+         1.8154549147227153],
         rtol=1e-3,
         atol=1e-3,
     )
     assert_allclose(
         stream.imol['g'],
-        [0.00017159331767585686,
-         0.0018884307161302612,
-         1.149241453357565,
-         3.1822996003929],
+        [2.153229620479181e-05,
+         0.001893125036127878,
+         1.147590982108718,
+         3.1842018463558803],
         rtol=1e-3,
         atol=1e-3,
     )

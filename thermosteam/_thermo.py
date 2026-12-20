@@ -12,7 +12,10 @@ import thermosteam as tmo
 from . import equilibrium as eq
 from ._chemical import Chemical
 from ._chemicals import Chemicals
-from .mixture import Mixture, IdealMixture, GibbsExcessMixture, PR78Mixture, SRKMixture
+from .mixture import (
+    Mixture, IdealMixture, GibbsExcessMixture, EOSMixture,
+    PR78Mixture, SRKMixture, VTPRMixture, UMRPRUMixture,
+)
 from .utils import read_only, cucumber
 
 __all__ = (
@@ -41,6 +44,8 @@ fugacity_dct = {
     name('PR'): eq.PR78FugacityCoefficients,
     name('Soave-Redlich-Kwong'): eq.SRKFugacityCoefficients,
     name('SRK'): eq.SRKFugacityCoefficients,
+    name('VTPR'): eq.VTPRFugacityCoefficients,
+    name('UMR-PRU'): eq.UMRPRUFugacityCoefficients,
 }
 mixture_dct = {
     name('Ideal'): IdealMixture,
@@ -50,6 +55,8 @@ mixture_dct = {
     name('PR'): PR78Mixture,
     name('Soave-Redlich-Kwong'): SRKMixture,
     name('SRK'): SRKMixture,
+    name('VTPR'): VTPRMixture,
+    name('UMR-PRU'): UMRPRUMixture,
 }
 eos_activity_dct = { # Corresponding activity coefficients by EOS
     name('Ideal'): eq.IdealActivityCoefficients,
@@ -59,6 +66,8 @@ eos_activity_dct = { # Corresponding activity coefficients by EOS
     name('PR'): eq.PR78ActivityCoefficients,
     name('Soave-Redlich-Kwong'): eq.SRKActivityCoefficients,
     name('SRK'): eq.SRKActivityCoefficients,
+    name('VTPR'): eq.VTPRActivityCoefficients,
+    name('UMR-PRU'): eq.UMRPRUActivityCoefficients,
 }
 
 @cucumber # Just means you can pickle it
@@ -86,7 +95,14 @@ class Thermo:
     db : str, optional
         Database to load any chemicals.
     pkg : str, optional
-        Name of property package. Defaults to 'Dortmund-UNIFAC'.
+        Name of property package. Defaults to 'Dortmund-UNIFAC'. Activity
+        coefficient models include 'UNIFAC', 'Dortmund-UNIFAC', 'UNIFAC2',
+        and 'mUNIFAC2'. Equations of state include 'Peng Robinson', 
+        'Soave-Redlich-Kwong', and the group contribution equations of state 
+        'VTPR' (volume translated Peng-Robinson) and 'UMR-PRU' (universal 
+        mixing rule Peng-Robinson UNIFAC). An equation of state for the gas 
+        can be paired with an activity coefficient model for the liquid 
+        (e.g., 'Peng Robinson | Dortmund-UNIFAC').
     
     Examples
     --------
@@ -140,6 +156,31 @@ class Thermo:
     phases: ('g', 'l'), T: 361 K, P: 101325 Pa
     flow (kmol/hr): (g) Ethanol  100
                         Water    100
+    
+    Group contribution equations of state describe both phases with the
+    same model, which extends to high pressures and supercritical gases:
+    
+    >>> VTPR = tmo.Thermo(['Ethanol', 'Water'], cache=True, pkg='VTPR')
+    >>> VTPR.show()
+    Thermo(
+        chemicals=CompiledChemicals([Ethanol, Water]),
+        mixture=VTPRMixture(
+            eos_chemicals=[Ethanol, Water]
+        ),
+        Gamma=VTPRActivityCoefficients,
+        Phi=VTPRFugacityCoefficients,
+        PCF=MockPoyintingCorrectionFactors
+    )
+    >>> tmo.settings.set_thermo(VTPR)
+    >>> stream = tmo.Stream('stream', Water=100, Ethanol=100)
+    >>> stream.vle(V=0.5, P=101325)
+    >>> stream.show()
+    MultiStream: stream
+    phases: ('g', 'l'), T: 354.34 K, P: 101325 Pa
+    flow (kmol/hr): (g) Ethanol  60.5
+                        Water    39.5
+                    (l) Ethanol  39.5
+                        Water    60.5
     
     Thermodynamic property packages are pickleable:
         
@@ -213,7 +254,7 @@ class Thermo:
             else:
                 raise ValueError(
                     f"property package {pkg!r} not implemented; valid options include "
-                     "'ideal gas', 'Peng Robinson', 'Dortmund-UNIFAC', "
+                     "'ideal gas', 'Peng Robinson', 'VTPR', 'UMR-PRU', 'Dortmund-UNIFAC', "
                      "and 'Peng Robinson | Dortmund-UNIFAC'"
                 )
             if Gamma is None:
@@ -269,9 +310,13 @@ class Thermo:
         for name, index in groups:
             group_CASs = [CASs[i] for i in index]
             chemicals.define_group(name, [i for i in group_CASs if i in chemicals])
-        if hasattr(self.mixture, 'eos_chemicals'):
-            eos_chemicals = [i for i in self.mixture.eos_chemicals if i in chemicals]
-            mixture = self.mixture.from_chemicals(chemicals, eos_chemicals)
+        if isa(self.mixture, EOSMixture):
+            eos_chemicals = {chemical for _, chemical in self.mixture.eos_chemical_index.values()}
+            eos_chemicals = [(i, chemical) for i, chemical in enumerate(chemicals) if chemical in eos_chemicals]
+            mixture = self.mixture.from_chemicals(
+                chemicals, {i: (k, chemical) for k, (i, chemical) in enumerate(eos_chemicals)},
+                energy=self.mixture.energy,
+            )
         elif isa(self.mixture, GibbsExcessMixture):
             mixture = self.mixture.from_chemicals(chemicals, self.mixture.Gamma, PCF=self.mixture.PCF)
         else:

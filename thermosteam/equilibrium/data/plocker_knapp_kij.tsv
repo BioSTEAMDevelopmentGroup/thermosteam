@@ -1,0 +1,155 @@
+# Binary interaction parameters of the Lee-Kesler equation of state with the mixing rules of Plocker, Knapp, and
+# Prausnitz: Tc_ij = kij * sqrt(Tc_i * Tc_j). Values are from Table I of Plocker, U.; Knapp, H.; Prausnitz, J.
+# Calculation of High-Pressure Vapor-Liquid Equilibria from a Corresponding-States Correlation with Emphasis on
+# Asymmetric Mixtures. Ind. Eng. Chem. Process Des. Dev. 1978, 17 (3), 324-332.
+# Source: Clapeyron.jl (https://github.com/ClapeyronThermo/Clapeyron.jl), file database/Empiric/LKP/LKP_unlike.csv,
+# which lists k = 1 - kij by species name. Reformatted for thermosteam with CAS numbers from the chemicals package;
+# see Clapeyron_MIT_license.txt for license details.
+# The table was compared to two other transcriptions: pychemqt (https://github.com/jjgomera/pychemqt, file
+# lib/EoS/Lee_Kesler.py) and DWSIM (https://github.com/DanWBR/dwsim, file DWSIM.Thermodynamics/Assets/lkp_ip.dat).
+# pychemqt has the same 142 values, but assigns 1.010 to argon-methane and 0.984 to argon-ammonia (the reverse of
+# this table and DWSIM). DWSIM differs in 9 values: 1.2401 (methane-pentane), 1.008 (propane-pentane), 0.998
+# (pentane-hexane), 2.466 (hydrogen-hexane), 2.834 (hydrogen-heptane), and missing decimal points in 4 others.
+CAS_1	CAS_2	kij	name_1	name_2
+74-82-8	74-84-0	1.052	methane	ethane
+74-82-8	74-85-1	1.014	methane	ethylene
+74-82-8	74-98-6	1.113	methane	propane
+74-82-8	115-07-1	1.089	methane	propylene
+74-82-8	106-97-8	1.171	methane	n-butane
+74-82-8	75-28-5	1.155	methane	isobutane
+74-82-8	109-66-0	1.24	methane	n-pentane
+74-82-8	78-78-4	1.228	methane	isopentane
+74-82-8	110-54-3	1.304	methane	n-hexane
+74-82-8	110-82-7	1.269	methane	cyclohexane
+74-82-8	71-43-2	1.234	methane	benzene
+74-82-8	142-82-5	1.367	methane	n-heptane
+74-82-8	111-65-9	1.423	methane	n-octane
+74-82-8	111-84-2	1.484	methane	n-nonane
+74-82-8	124-18-5	1.533	methane	n-decane
+74-84-0	74-85-1	0.991	ethane	ethylene
+74-84-0	74-98-6	1.01	ethane	propane
+74-84-0	115-07-1	1.002	ethane	propylene
+74-84-0	106-97-8	1.029	ethane	n-butane
+74-84-0	75-28-5	1.036	ethane	isobutane
+74-84-0	109-66-0	1.064	ethane	n-pentane
+74-84-0	78-78-4	1.07	ethane	isopentane
+74-84-0	110-54-3	1.106	ethane	n-hexane
+74-84-0	110-82-7	1.081	ethane	cyclohexane
+74-84-0	71-43-2	1.066	ethane	benzene
+74-84-0	142-82-5	1.143	ethane	n-heptane
+74-84-0	111-65-9	1.165	ethane	n-octane
+74-84-0	111-84-2	1.214	ethane	n-nonane
+74-84-0	124-18-5	1.237	ethane	n-decane
+74-85-1	106-97-8	0.998	ethylene	n-butane
+74-85-1	71-43-2	1.094	ethylene	benzene
+74-85-1	142-82-5	1.163	ethylene	n-heptane
+74-86-2	74-85-1	0.948	acetylene	ethylene
+74-98-6	115-07-1	0.992	propane	propylene
+74-98-6	106-97-8	1.003	propane	n-butane
+74-98-6	75-28-5	1.003	propane	isobutane
+74-98-6	109-66-0	1.006	propane	n-pentane
+74-98-6	78-78-4	1.009	propane	isopentane
+74-98-6	110-54-3	1.047	propane	n-hexane
+74-98-6	110-82-7	1.037	propane	cyclohexane
+74-98-6	71-43-2	1.011	propane	benzene
+74-98-6	142-82-5	1.067	propane	n-heptane
+74-98-6	111-65-9	1.09	propane	n-octane
+74-98-6	111-84-2	1.115	propane	n-nonane
+74-98-6	124-18-5	1.139	propane	n-decane
+115-07-1	106-97-8	1.01	propylene	n-butane
+115-07-1	75-28-5	1.009	propylene	isobutane
+115-07-1	115-11-7	1.006	propylene	isobutene
+106-97-8	75-28-5	1.001	n-butane	isobutane
+106-97-8	109-66-0	0.994	n-butane	n-pentane
+106-97-8	78-78-4	0.998	n-butane	isopentane
+106-97-8	110-54-3	1.018	n-butane	n-hexane
+106-97-8	110-82-7	1.008	n-butane	cyclohexane
+106-97-8	71-43-2	0.999	n-butane	benzene
+106-97-8	142-82-5	1.027	n-butane	n-heptane
+106-97-8	111-65-9	1.046	n-butane	n-octane
+106-97-8	111-84-2	1.064	n-butane	n-nonane
+106-97-8	124-18-5	1.078	n-butane	n-decane
+109-66-0	78-78-4	0.987	n-pentane	isopentane
+109-66-0	110-54-3	0.996	n-pentane	n-hexane
+109-66-0	110-82-7	0.996	n-pentane	cyclohexane
+109-66-0	71-43-2	0.977	n-pentane	benzene
+109-66-0	142-82-5	1.004	n-pentane	n-heptane
+109-66-0	111-65-9	1.02	n-pentane	n-octane
+109-66-0	111-84-2	1.033	n-pentane	n-nonane
+109-66-0	124-18-5	1.045	n-pentane	n-decane
+110-54-3	110-82-7	0.998	n-hexane	cyclohexane
+110-54-3	71-43-2	0.978	n-hexane	benzene
+110-54-3	142-82-5	1.008	n-hexane	n-heptane
+110-54-3	111-65-9	1.005	n-hexane	n-octane
+110-54-3	111-84-2	1.015	n-hexane	n-nonane
+110-54-3	124-18-5	1.025	n-hexane	n-decane
+71-43-2	110-82-7	0.979	benzene	cyclohexane
+71-43-2	142-82-5	0.985	benzene	n-heptane
+71-43-2	111-65-9	0.987	benzene	n-octane
+71-43-2	540-84-1	0.982	benzene	isooctane
+71-43-2	111-84-2	1.034	benzene	n-nonane
+71-43-2	124-18-5	1.047	benzene	n-decane
+110-82-7	142-82-5	0.999	cyclohexane	n-heptane
+110-82-7	111-65-9	1.01	cyclohexane	n-octane
+110-82-7	111-84-2	1.021	cyclohexane	n-nonane
+110-82-7	124-18-5	1.032	cyclohexane	n-decane
+142-82-5	111-65-9	0.993	n-heptane	n-octane
+142-82-5	540-84-1	1.002	n-heptane	isooctane
+142-82-5	111-84-2	1.002	n-heptane	n-nonane
+142-82-5	124-18-5	1.01	n-heptane	n-decane
+111-65-9	111-84-2	0.993	n-octane	n-nonane
+111-65-9	124-18-5	0.999	n-octane	n-decane
+111-84-2	124-18-5	0.991	n-nonane	n-decane
+7727-37-9	74-82-8	0.977	nitrogen	methane
+7727-37-9	74-85-1	1.032	nitrogen	ethylene
+7727-37-9	74-84-0	1.082	nitrogen	ethane
+7727-37-9	74-98-6	1.177	nitrogen	propane
+7727-37-9	115-07-1	1.151	nitrogen	propylene
+7727-37-9	106-97-8	1.276	nitrogen	n-butane
+7727-37-9	109-66-0	1.372	nitrogen	n-pentane
+7727-37-9	110-54-3	1.442	nitrogen	n-hexane
+7727-37-9	7782-44-7	0.997	nitrogen	oxygen
+7727-37-9	630-08-0	0.987	nitrogen	carbon monoxide
+7727-37-9	7440-37-1	0.988	nitrogen	argon
+7727-37-9	7783-06-4	0.983	nitrogen	hydrogen sulfide
+7727-37-9	124-38-9	1.11	nitrogen	carbon dioxide
+7727-37-9	10024-97-2	1.073	nitrogen	nitrous oxide
+7727-37-9	7664-41-7	1.033	nitrogen	ammonia
+124-38-9	74-82-8	0.975	carbon dioxide	methane
+124-38-9	74-84-0	0.938	carbon dioxide	ethane
+124-38-9	74-98-6	0.925	carbon dioxide	propane
+124-38-9	106-97-8	0.955	carbon dioxide	n-butane
+124-38-9	75-28-5	0.946	carbon dioxide	isobutane
+124-38-9	109-66-0	1.002	carbon dioxide	n-pentane
+124-38-9	110-54-3	1.018	carbon dioxide	n-hexane
+124-38-9	110-82-7	1.054	carbon dioxide	cyclohexane
+124-38-9	71-43-2	1.018	carbon dioxide	benzene
+124-38-9	142-82-5	1.058	carbon dioxide	n-heptane
+124-38-9	111-65-9	1.09	carbon dioxide	n-octane
+124-38-9	111-84-2	1.126	carbon dioxide	n-nonane
+124-38-9	124-18-5	1.16	carbon dioxide	n-decane
+124-38-9	7783-06-4	0.922	carbon dioxide	hydrogen sulfide
+124-38-9	75-71-8	0.969	carbon dioxide	dichlorodifluoromethane
+124-38-9	67-56-1	1.069	carbon dioxide	methanol
+1333-74-0	74-82-8	1.216	hydrogen	methane
+1333-74-0	74-84-0	1.604	hydrogen	ethane
+1333-74-0	74-85-1	1.498	hydrogen	ethylene
+1333-74-0	74-98-6	1.826	hydrogen	propane
+1333-74-0	106-97-8	2.093	hydrogen	n-butane
+1333-74-0	109-66-0	2.335	hydrogen	n-pentane
+1333-74-0	110-54-3	2.456	hydrogen	n-hexane
+1333-74-0	142-82-5	2.634	hydrogen	n-heptane
+1333-74-0	7727-37-9	1.08	hydrogen	nitrogen
+1333-74-0	630-08-0	1.085	hydrogen	carbon monoxide
+1333-74-0	124-38-9	1.624	hydrogen	carbon dioxide
+7440-37-1	7782-44-7	0.985	argon	oxygen
+7440-37-1	7664-41-7	1.01	argon	ammonia
+7440-37-1	74-82-8	0.984	argon	methane
+7782-44-7	10024-97-2	1.057	oxygen	nitrous oxide
+630-08-0	74-82-8	0.974	carbon monoxide	methane
+7439-90-9	7782-44-7	0.989	krypton	oxygen
+7783-06-4	75-28-5	0.947	hydrogen sulfide	isobutane
+10024-97-2	74-82-8	1.017	nitrous oxide	methane
+7732-18-5	124-38-9	0.92	water	carbon dioxide
+7732-18-5	7664-41-7	1.152	water	ammonia
+7732-18-5	67-56-1	0.979	water	methanol
