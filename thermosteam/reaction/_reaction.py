@@ -41,20 +41,20 @@ def get_stoichiometric_string(stoichiometry, phases, chemicals):
 
 def set_reaction_basis(rxn, basis):
     if basis != rxn._basis:
-        if basis not in ('wt', 'mol'):
-            raise ValueError("basis must be either by 'wt' or by 'mol'")
         if rxn.rate is not None:
-            raise RuntimeError('cannot reset basis of reaction with a specified rate function')
+            raise RuntimeError('cannot reset the basis of a rate-based reaction')
         if basis == 'wt':
             if isinstance(rxn, ReactionSet):
                 for i in rxn._stoichiometry: i *= rxn.MWs
             else:
                 rxn._stoichiometry *= rxn.MWs
-        else:
+        elif basis == 'mol':
             if isinstance(rxn, ReactionSet):
                 for i in rxn._stoichiometry: i /= rxn.MWs
             else:
                 rxn._stoichiometry /= rxn.MWs
+        else:
+            raise ValueError(f"basis must be either by 'wt' or by 'mol', not {basis!r}")
         rxn._rescale()
         rxn._basis = basis
 
