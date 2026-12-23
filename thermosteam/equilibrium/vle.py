@@ -832,7 +832,7 @@ class VLE(Equilibrium, phases='lg'):
                 P_dew, x_dew = self._dew_point.solve_Px(self._z, T)
                 self._vapor_mol[self._index] = self._mol_vle
             self._liquid_mol[self._index] = 0
-            thermal_condition.P = P_dew
+            thermal_condition.P = P_dew / (1. - self._z_light) # Account for non-volatiles
             return x_dew
         elif V == 0:
             if liquid_conversion:
@@ -842,7 +842,7 @@ class VLE(Equilibrium, phases='lg'):
                 P_bubble, y_bubble = self._bubble_point.solve_Py(self._z, T)
                 self._liquid_mol[self._index] = self._mol_vle
             self._vapor_mol[self._index] = 0
-            thermal_condition.P = P_bubble
+            thermal_condition.P = P_bubble * (1. - self._z_heavy) # Account for non-volatiles
             return y_bubble
         else:
             if liquid_conversion:
@@ -850,16 +850,13 @@ class VLE(Equilibrium, phases='lg'):
             else:
                 P_bubble, y_bubble = self._bubble_point.solve_Py(self._z, T)
                 dz_bubble = None
-            z_heavy = self._z_heavy
-            if z_heavy: P_bubble = z_heavy * self._bubble_point.Pmax + (1 - z_heavy) * P_bubble
             if gas_conversion:
                 P_dew, dz_dew, y, x_dew = self._dew_point.solve_Px(self._z, T, gas_conversion, scale=self._F_mol_vle)
             else:
                 P_dew, x_dew = self._dew_point.solve_Px(self._z, T)
                 dz_dew = None
             self._refresh_K(V, y_bubble, x_dew, dz_bubble, dz_dew)
-            z_light = self._z_light
-            if z_light: P_dew = z_light * self._bubble_point.Pmin + (1 - z_light) * P_dew
+            P_bubble, P_dew = self._pressure_bounds(P_bubble, P_dew)
             
             converged = False
             if self.method == 'inside-out' and not wt and P_dew > 0.:
@@ -962,8 +959,8 @@ class VLE(Equilibrium, phases='lg'):
         
         # Check if super heated vapor
         P_dew, x_dew = self._dew_point.solve_Px(self._z, T)
-        z_light = self._z_light
-        if z_light: P_dew = z_light * self._bubble_point.Pmin + (1 - z_light) * P_dew
+        P_bubble, y_bubble = self._bubble_point.solve_Py(self._z, T)
+        P_bubble, P_dew = self._pressure_bounds(P_bubble, P_dew)
         vapor_mol[index] = mol
         liquid_mol[index] = 0
         H_dew = self.mixture.xH(phase_data, T, P_dew)
@@ -972,9 +969,6 @@ class VLE(Equilibrium, phases='lg'):
             raise NotImplementedError('cannot solve for pressure yet')
 
         # Check if subcooled liquid
-        P_bubble, y_bubble = self._bubble_point.solve_Py(self._z, T)
-        z_heavy = self._z_heavy
-        if z_heavy: P_bubble = z_heavy * self._bubble_point.Pmax + (1 - z_heavy) * P_bubble
         vapor_mol[index] = 0
         liquid_mol[index] = mol
         H_bubble = self.mixture.xH(phase_data, T, P_bubble)
@@ -1021,8 +1015,8 @@ class VLE(Equilibrium, phases='lg'):
         
         # Check if super heated vapor
         P_dew, x_dew = self._dew_point.solve_Px(self._z, T)
-        z_light = self._z_light
-        if z_light: P_dew = z_light * self._bubble_point.Pmin + (1 - z_light) * P_dew
+        P_bubble, y_bubble = self._bubble_point.solve_Py(self._z, T)
+        P_bubble, P_dew = self._pressure_bounds(P_bubble, P_dew)
         vapor_mol[index] = mol
         liquid_mol[index] = 0
         S_dew = self.mixture.xS(phase_data, T, P_dew)
@@ -1031,9 +1025,6 @@ class VLE(Equilibrium, phases='lg'):
             raise NotImplementedError('cannot solve for pressure yet')
 
         # Check if subcooled liquid
-        P_bubble, y_bubble = self._bubble_point.solve_Py(self._z, T)
-        z_heavy = self._z_heavy
-        if z_heavy: P_bubble = z_heavy * self._bubble_point.Pmax + (1 - z_heavy) * P_bubble
         vapor_mol[index] = 0
         liquid_mol[index] = mol
         S_bubble = self.mixture.xS(phase_data, T, P_bubble)
@@ -1081,6 +1072,7 @@ class VLE(Equilibrium, phases='lg'):
         if self._F_mol_heavy and V == 1.: V = 1. - 1e-3
         if self._F_mol_light and V == 0.: V = 1e-3
         if V == 1 and not self._F_mol_heavy:
+            P *= 1. - self._z_light # Account for non-volatiles
             if gas_conversion:
                 T_dew, dz, y, x_dew = self._dew_point.solve_Tx(self._z, P, gas_conversion, scale=self._F_mol_vle)
                 self._vapor_mol[self._index] = self._mol_vle + dz * self._F_mol_vle
@@ -1091,6 +1083,7 @@ class VLE(Equilibrium, phases='lg'):
             thermal_condition.T = T_dew
             return x_dew
         elif V == 0 and not self._F_mol_light:
+            P /= 1. - self._z_heavy # Account for non-volatiles
             if liquid_conversion:
                 T_bubble, dz, y_bubble, x = self._bubble_point.solve_Ty(self._z, P, liquid_conversion, scale=self._F_mol_vle)
                 self._liquid_mol[self._index] = self._mol_vle + dz * self._F_mol_vle
@@ -1618,6 +1611,15 @@ class VLE(Equilibrium, phases='lg'):
         thermal_condition.P = self._P
         set_flows(self._vapor_mol, self._liquid_mol, self._index, self._v, self._mol_vle)
     
+    def _pressure_bounds(self, P_bubble, P_dew):
+        # Account for non-volatiles
+        z_light = self._z_light
+        z_heavy = self._z_heavy
+        return (
+            self._bubble_point.Pmax if z_light else P_bubble * (1. - z_heavy),
+            self._bubble_point.Pmin if z_heavy else P_dew / (1. - z_light),
+        )
+
     def _refresh_K(self, V, y_bubble, x_dew, dz_bubble=None, dz_dew=None): # TODO: use reaction data here for better estimate
         L = (1 - V)
         if dz_dew is not None or dz_bubble is not None:
@@ -1871,10 +1873,10 @@ class VLE(Equilibrium, phases='lg'):
             self._dmol_vle = dmol_vle
             self._dF_mol = dmol_vle.sum()
             mol_vle = self._mol_vle + dmol_vle
-            v = (self._F_mol + self._dF_mol) * V * x * K
+            v = (self._F_mol + self._dF_mol) * (V - z_light) * y # Account for non-volatiles
         else:
             mol_vle = self._mol_vle
-            v = self._F_mol * V * x * K
+            v = self._F_mol * (V - z_light) * y # Account for non-volatiles
         mask = v > mol_vle
         v[mask] = mol_vle[mask]
         v[v < 0.] = 0.
@@ -1896,7 +1898,7 @@ class VLE(Equilibrium, phases='lg'):
             self._dmol_vle = dmol_vle
             self._dF_mol = dmol_vle.sum()
             mol_vle = self._mol_vle + dmol_vle
-            v = (self._F_mol - self._dF_mol) * self._V * x * self._K
+            v = (self._F_mol + self._dF_mol) * self._V * y
         else:
             mol_vle = self._mol_vle
             v = self._F_mol * self._V * y

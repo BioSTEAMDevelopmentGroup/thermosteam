@@ -452,6 +452,80 @@ def test_vle_with_light_and_heavy_chemicals():
     assert_allclose(s.P, 101325., rtol=5e-2)
     check_mass_balance(s, mol)
 
+# Water is at its normal boiling point (a vapor pressure of 1 atm) in the 
+# following tests with a solute or a noncondensable gas
+
+def water_glucose_stream(water, glucose):
+    Glucose = tmo.Chemical('Glucose', phase='l', N_solutes=1)
+    tmo.settings.set_thermo(['Water', Glucose], ideal=True)
+    ms = tmo.MultiStream(None, l=[('Water', water), ('Glucose', glucose)])
+    ms.vle.method = 'sequential substitution'
+    return ms, tmo.settings.chemicals.Water.Tb
+
+def water_nitrogen_stream(water, nitrogen):
+    N2 = tmo.Chemical('N2', phase='g')
+    tmo.settings.set_thermo(['Water', N2], ideal=True)
+    ms = tmo.MultiStream(None, l=[('Water', water)], g=[('N2', nitrogen)])
+    ms.vle.method = 'sequential substitution'
+    return ms, tmo.settings.chemicals.Water.Tb
+
+def test_solute_retains_water_in_liquid():
+    # At 0.5 atm, the liquid is 50 mol % water (Raoult's law), 
+    # so 1 mol of water remains with 1 mol of glucose
+    ms, Tb = water_glucose_stream(water=2., glucose=1.)
+    ms.vle(T=Tb, P=0.5 * 101325.)
+    assert_allclose(ms.imol['g', 'Water'], 1., rtol=1e-3)
+    assert_allclose(ms.imol['l', 'Water'], 1., rtol=1e-3)
+
+def test_solute_lowers_evaporation_pressure():
+    # Evaporating half of the water leaves a liquid with 50 mol % water,
+    # which boils at 0.5 atm (Raoult's law)
+    ms, Tb = water_glucose_stream(water=2., glucose=1.)
+    ms.vle(T=Tb, V=0.5)
+    assert_allclose(ms.P, 0.5 * 101325., rtol=1e-3)
+    assert_allclose(ms.imol['g', 'Water'], 1., rtol=1e-3)
+
+def test_solute_lowers_bubble_point_pressure():
+    # A liquid with 50 mol % water starts to boil at 0.5 atm (Raoult's law)
+    ms, Tb = water_glucose_stream(water=1., glucose=1.)
+    ms.vle(T=Tb, V=0.)
+    assert_allclose(ms.P, 0.5 * 101325., rtol=1e-3)
+
+def test_solute_elevates_boiling_point():
+    # At 0.5 atm, a liquid with 50 mol % water starts to boil at 
+    # the temperature at which pure water boils at 1 atm
+    ms, Tb = water_glucose_stream(water=1., glucose=1.)
+    ms.vle(P=0.5 * 101325., V=0.)
+    assert_allclose(ms.T, Tb, rtol=1e-5)
+
+def test_noncondensable_gas_raises_evaporation_pressure():
+    # Evaporating half of the water gives a gas with 50 mol % water; the 
+    # partial pressure of water is 1 atm, so the total pressure is 2 atm
+    ms, Tb = water_nitrogen_stream(water=2., nitrogen=1.)
+    ms.vle(T=Tb, V=0.5)
+    assert_allclose(ms.P, 2. * 101325., rtol=1e-3)
+    assert_allclose(ms.imol['g', 'Water'], 1., rtol=1e-3)
+
+def test_noncondensable_gas_raises_dew_point_pressure():
+    # A gas with 50 mol % water starts to condense when the partial pressure 
+    # of water is 1 atm, so the total pressure is 2 atm
+    ms, Tb = water_nitrogen_stream(water=1., nitrogen=1.)
+    ms.vle(T=Tb, V=1.)
+    assert_allclose(ms.P, 2. * 101325., rtol=1e-3)
+
+def test_vapor_fraction_with_mole_changing_reaction():
+    # 1 of 3 mol of MTBE decomposes into 1 mol of methanol and 1 mol of 
+    # isobutene; half of the resulting 4 mol is vapor
+    tmo.settings.set_thermo(['MTBE', 'Methanol', 'Isobutene'], ideal=True)
+    reaction = tmo.Reaction(
+        'MTBE -> Methanol + Isobutene', reactant='MTBE', rate=lambda stream: 1.
+    )
+    ms = tmo.MultiStream(None, l=[('MTBE', 3.)])
+    ms.vle.method = 'sequential substitution'
+    ms.vle(P=101325., V=0.5, liquid_conversion=reaction)
+    assert_allclose(ms.mol, [2., 1., 1.], rtol=1e-3)
+    assert_allclose(ms.imol['g'].sum(), 2., rtol=1e-3)
+
 def test_vle_supercritical_and_subcritical_exclusion():
     tmo.settings.set_thermo(['Water', 'Ethanol', 'CO2'], cache=True)
     s = tmo.Stream(None, Water=10., Ethanol=1., CO2=1.)
@@ -837,6 +911,13 @@ if __name__ == '__main__':
     test_vle_no_chemicals()
     test_vle_binary()
     test_vle_with_light_and_heavy_chemicals()
+    test_solute_retains_water_in_liquid()
+    test_solute_lowers_evaporation_pressure()
+    test_solute_lowers_bubble_point_pressure()
+    test_solute_elevates_boiling_point()
+    test_noncondensable_gas_raises_evaporation_pressure()
+    test_noncondensable_gas_raises_dew_point_pressure()
+    test_vapor_fraction_with_mole_changing_reaction()
     test_vle_supercritical_and_subcritical_exclusion()
     test_vle_multicomponent()
     test_vle_object()
