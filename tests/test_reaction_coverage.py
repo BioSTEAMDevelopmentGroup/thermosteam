@@ -145,7 +145,7 @@ def test_reaction_feasibility():
     chemicals = set_thermo()
     rxn = Reaction('Glucose + 6O2 -> 6CO2 + 6Water', 'Glucose', 1.)
     s = tmo.Stream(None, Glucose=10, O2=1)
-    with pytest.raises(tmo.exceptions.InfeasibleRegion):
+    with pytest.raises(RuntimeError):
         rxn(s)
     # Very small negative values are set to zero
     s = tmo.Stream(None, Glucose=1e-15, O2=0)

@@ -75,7 +75,7 @@ from .activity_coefficients import (
     VTPRGroupActivityCoefficients,
     UMRPRUGroupActivityCoefficients,
 )
-from .fugacity_coefficients import GCEOSFugacityCoefficients
+from .fugacity_coefficients import EOSFugacityCoefficients
 
 __all__ = ('GibbsExcessPRMIX', 'VTPR', 'UMRPRU',
            'GibbsExcessEOSFugacityCoefficients',
@@ -644,7 +644,7 @@ class UMRPRU(Mathias_Copeman_poly_a_alpha, GibbsExcessPRMIX):
 
 # %% Fugacity coefficients
 
-class GibbsExcessEOSFugacityCoefficients(GCEOSFugacityCoefficients):
+class GibbsExcessEOSFugacityCoefficients(EOSFugacityCoefficients):
     """
     Abstract class for estimating fugacity coefficients using a cubic
     equation of state with excess Gibbs energy mixing rules when called with

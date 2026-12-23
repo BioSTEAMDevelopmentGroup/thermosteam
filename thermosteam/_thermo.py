@@ -15,6 +15,7 @@ from ._chemicals import Chemicals
 from .mixture import (
     Mixture, IdealMixture, GibbsExcessMixture, EOSMixture,
     PR78Mixture, SRKMixture, VTPRMixture, UMRPRUMixture,
+    HaydenOConnellMixture,
 )
 from .utils import read_only, cucumber
 
@@ -46,6 +47,8 @@ fugacity_dct = {
     name('SRK'): eq.SRKFugacityCoefficients,
     name('VTPR'): eq.VTPRFugacityCoefficients,
     name('UMR-PRU'): eq.UMRPRUFugacityCoefficients,
+    name('Hayden-OConnell'): eq.HaydenOConnellFugacityCoefficients,
+    name('HOC'): eq.HaydenOConnellFugacityCoefficients,
 }
 mixture_dct = {
     name('Ideal'): IdealMixture,
@@ -57,6 +60,8 @@ mixture_dct = {
     name('SRK'): SRKMixture,
     name('VTPR'): VTPRMixture,
     name('UMR-PRU'): UMRPRUMixture,
+    name('Hayden-OConnell'): HaydenOConnellMixture,
+    name('HOC'): HaydenOConnellMixture,
 }
 eos_activity_dct = { # Corresponding activity coefficients by EOS
     name('Ideal'): eq.IdealActivityCoefficients,
@@ -68,6 +73,8 @@ eos_activity_dct = { # Corresponding activity coefficients by EOS
     name('SRK'): eq.SRKActivityCoefficients,
     name('VTPR'): eq.VTPRActivityCoefficients,
     name('UMR-PRU'): eq.UMRPRUActivityCoefficients,
+    name('Hayden-OConnell'): eq.ModifiedUNIFACActivityCoefficients,
+    name('HOC'): eq.ModifiedUNIFACActivityCoefficients,
 }
 
 @cucumber # Just means you can pickle it
@@ -102,7 +109,12 @@ class Thermo:
         'VTPR' (volume translated Peng-Robinson) and 'UMR-PRU' (universal 
         mixing rule Peng-Robinson UNIFAC). An equation of state for the gas 
         can be paired with an activity coefficient model for the liquid 
-        (e.g., 'Peng Robinson | Dortmund-UNIFAC').
+        (e.g., 'Peng Robinson | Dortmund-UNIFAC'). 'Hayden-OConnell' is an
+        equation of state for vapors at low to moderate pressures, including
+        those of carboxylic acids (which dimerize); it is always paired with 
+        an activity coefficient model (e.g., 'Hayden-OConnell | UNIFAC'; 
+        'Dortmund-UNIFAC' by default), the excess energies of which are 
+        included in the liquid if the model is given.
     
     Examples
     --------
@@ -226,7 +238,8 @@ class Thermo:
         chemicals.compile(skip_checks=skip_checks)
         if mixture is not None and not isinstance(mixture, Mixture):
             raise ValueError(f"mixture must be a '{Mixture.__name__}' object")
-        if PCF is None: PCF = eq.MockPoyintingCorrectionFactors
+        default_PCF = PCF is None
+        if default_PCF: PCF = eq.MockPoyintingCorrectionFactors
         
         # Package selection and defaults
         if pkg is None: 
@@ -250,12 +263,17 @@ class Thermo:
                 if Phi is None: Phi = eq.IdealFugacityCoefficients
             elif eos in fugacity_dct:
                 if Phi is None: Phi = fugacity_dct[eos]
-                if mixture is None: mixture = mixture_dct[eos].from_chemicals(chemicals)
+                if mixture_dct[eos] is HaydenOConnellMixture:
+                    # Fugacities of liquids include the fugacity coefficients of the pure saturated vapors,
+                    # and energies of liquids include the excess energies of the activity coefficients given
+                    if default_PCF: PCF = eq.HaydenOConnellPoyintingCorrectionFactors
+                    if mixture is None: mixture = HaydenOConnellMixture.from_chemicals(chemicals, Gamma=Gamma or activity_dct.get(group))
+                elif mixture is None: mixture = mixture_dct[eos].from_chemicals(chemicals)
             else:
                 raise ValueError(
                     f"property package {pkg!r} not implemented; valid options include "
-                     "'ideal gas', 'Peng Robinson', 'VTPR', 'UMR-PRU', 'Dortmund-UNIFAC', "
-                     "and 'Peng Robinson | Dortmund-UNIFAC'"
+                     "'ideal gas', 'Peng Robinson', 'VTPR', 'UMR-PRU', 'Hayden-OConnell', "
+                     "'Dortmund-UNIFAC', and 'Peng Robinson | Dortmund-UNIFAC'"
                 )
             if Gamma is None:
                 if group in activity_dct:
@@ -315,7 +333,7 @@ class Thermo:
             eos_chemicals = [(i, chemical) for i, chemical in enumerate(chemicals) if chemical in eos_chemicals]
             mixture = self.mixture.from_chemicals(
                 chemicals, {i: (k, chemical) for k, (i, chemical) in enumerate(eos_chemicals)},
-                energy=self.mixture.energy,
+                **self.mixture.options,
             )
         elif isa(self.mixture, GibbsExcessMixture):
             mixture = self.mixture.from_chemicals(chemicals, self.mixture.Gamma, PCF=self.mixture.PCF)

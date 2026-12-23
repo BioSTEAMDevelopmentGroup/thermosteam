@@ -47,6 +47,7 @@ from . import (
     functors,
     phenomenode,
     lee_kesler,
+    hayden_oconnell,
 )
 from .utils import docround
 from ._chemical_data import ChemicalData
@@ -79,7 +80,7 @@ __all__ = ('Chemical', 'ChemicalData', 'Chemicals', 'CompiledChemicals',
            'preferences',
            'indexer', 'settings', 'functor', 'functors', 'chemicals', 'base', 
            'equilibrium', 'units_of_measure', 'exceptions', 'functional', 
-           'reaction', 'constants', 'utils', 'separations', 'lee_kesler', *phenomenode.__all__)
+           'reaction', 'constants', 'utils', 'separations', 'lee_kesler', 'hayden_oconnell', *phenomenode.__all__)
 
 # Set number of digits displayed
 import numpy as np

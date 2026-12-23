@@ -25,6 +25,13 @@ Knapp, and Prausnitz (data/plocker_knapp_kij.tsv) are those of Table I in [4]_
 as listed in Clapeyron.jl (MIT license, see data/Clapeyron_MIT_license.txt).
 The data file notes how they compare to the lists in pychemqt and DWSIM.
 
+Association and solvation parameters of the Hayden-O'Connell correlation for
+second virial coefficients [5]_ (data/hayden_oconnell_eta.tsv) are those of 
+Prausnitz et al. [6]_ as listed in ChemSep (Artistic License 2.0, see 
+data/ChemSep_Artistic_license_2_0.txt). Pairs of carboxylic acids, esters, 
+alcohols, and water that are not listed default to the value that all listed 
+pairs of the same chemical classes share (see `Hayden_OConnell_class_etas`).
+
 References
 ----------
 .. [1] Jaubert, J.-N.; Privat, R. Relationship between the Binary Interaction
@@ -43,6 +50,13 @@ References
    Vapor-Liquid Equilibria from a Corresponding-States Correlation with
    Emphasis on Asymmetric Mixtures. Ind. Eng. Chem. Process Des. Dev. 1978,
    17 (3), 324-332.
+.. [5] Hayden, J. G.; O'Connell, J. P. A Generalized Method for Predicting 
+   Second Virial Coefficients. Ind. Eng. Chem. Process Des. Dev. 1975, 
+   14 (3), 209-216.
+.. [6] Prausnitz, J. M.; Anderson, T. F.; Grens, E. A.; Eckert, C. A.; 
+   Hsieh, R.; O'Connell, J. P. Computer Calculations for Multicomponent 
+   Vapor-Liquid and Liquid-Liquid Equilibria; Prentice-Hall: Englewood 
+   Cliffs, NJ, 1980.
 
 """
 import os
@@ -54,7 +68,8 @@ from thermo.group_contribution.ppr78 import PPR78_kij
 from chemicals.identifiers import sorted_CAS_key
 
 __all__ = ('PR2SRK_kij', 'PPR78_groups', 'infinite_dilution_PR_kij', 'PR_kij', 'SRK_kij',
-           'PR_kijs', 'SRK_kijs', 'Plocker_Knapp_kijs', 'get_kijs')
+           'PR_kijs', 'SRK_kijs', 'Plocker_Knapp_kijs', 'Hayden_OConnell_etas', 
+           'Hayden_OConnell_class_etas', 'get_kijs')
 
 data_folder = os.path.join(os.path.dirname(__file__), 'data')
 
@@ -88,18 +103,57 @@ def load_UNIFAC_to_PPR78():
 
 UNIFAC_to_PPR78 = load_UNIFAC_to_PPR78()
 
-def load_Plocker_Knapp_kijs():
-    kijs = {}
-    with open(os.path.join(data_folder, 'plocker_knapp_kij.tsv')) as file:
+def load_binary_parameters(file):
+    # Return a dictionary of binary parameters by CAS numbers from a tab 
+    # separated file with the CAS numbers and the parameter in each line
+    parameters = {}
+    with open(os.path.join(data_folder, file)) as file:
         for line in file:
             if line.startswith('#') or line.startswith('CAS'): continue
-            CAS_1, CAS_2, kij, *names = line.split('\t')
-            kijs[' '.join(sorted_CAS_key([CAS_1, CAS_2]))] = float(kij)
-    return kijs
+            CAS_1, CAS_2, value, *names = line.split('\t')
+            parameters[' '.join(sorted_CAS_key([CAS_1, CAS_2]))] = float(value)
+    return parameters
 
 #: Binary interaction parameters of the Lee-Kesler EOS with the mixing rules
 #: of Plöcker, Knapp, and Prausnitz by CAS numbers (Table I in [4]_).
-Plocker_Knapp_kij_data = load_Plocker_Knapp_kijs()
+Plocker_Knapp_kij_data = load_binary_parameters('plocker_knapp_kij.tsv')
+
+#: Association (same chemical) and solvation (different chemicals) parameters 
+#: of the Hayden-O'Connell correlation by CAS numbers [6]_. Parameters may be 
+#: added or replaced; e.g., the association parameter of a carboxylic acid 
+#: (4.5 [5]_): `Hayden_OConnell_eta_data['107-92-6 107-92-6'] = 4.5`.
+Hayden_OConnell_eta_data = load_binary_parameters('hayden_oconnell_eta.tsv')
+
+#: UNIFAC subgroups that identify the chemical classes with default 
+#: association and solvation parameters
+Hayden_OConnell_class_groups = {
+    'carboxylic acid': frozenset([42, 43]), # COOH, HCOOH
+    'ester': frozenset([21, 22, 23, 77]), # CH3COO, CH2COO, HCOO, COO
+    'alcohol': frozenset([14, 15, 62]), # OH, CH3OH, DOH
+    'water': frozenset([16]), # H2O
+}
+
+#: Default association and solvation parameters of the Hayden-O'Connell 
+#: correlation by pair of chemical classes, for pairs of chemicals not in 
+#: `Hayden_OConnell_eta_data`. Each is the value shared by all pairs of the 
+#: same classes listed by Prausnitz et al. [6]_ (e.g., 2.5 for all 29 pairs 
+#: of a carboxylic acid and an alcohol), with 4.5 for carboxylic acids as 
+#: recommended by Hayden and O'Connell [5]_. Two exceptions among the listed 
+#: values: the association parameters of alcohols range from 1.0 to 2.2 (the 
+#: default is their median and the value of all unlike pairs of alcohols) 
+#: and that of methyl acetate is 0.85 (0.53 for all other esters).
+Hayden_OConnell_class_etas = {
+    ('carboxylic acid', 'carboxylic acid'): 4.5,
+    ('alcohol', 'carboxylic acid'): 2.5,
+    ('carboxylic acid', 'water'): 2.5,
+    ('carboxylic acid', 'ester'): 2.0,
+    ('alcohol', 'alcohol'): 1.55,
+    ('alcohol', 'water'): 1.55,
+    ('alcohol', 'ester'): 1.3,
+    ('ester', 'water'): 1.3,
+    ('ester', 'ester'): 0.53,
+    ('water', 'water'): 1.7,
+}
 
 #: PPR78 groups of molecules by CAS number.
 PPR78_molecules = {
@@ -415,6 +469,57 @@ def Plocker_Knapp_kijs(chemicals):
             key = ' '.join(sorted_CAS_key([chemicals[i].CAS, chemicals[j].CAS]))
             if key in data: kijs[i][j] = kijs[j][i] = data[key]
     return kijs
+
+def Hayden_OConnell_etas(chemicals):
+    """
+    Return a matrix of association (diagonal) and solvation (off-diagonal)
+    parameters of the Hayden-O'Connell correlation for second virial 
+    coefficients [5]_ from `Hayden_OConnell_eta_data` [6]_. 
+    
+    Pairs that are not listed default to the parameter of their chemical 
+    classes in `Hayden_OConnell_class_etas` (carboxylic acids, esters, 
+    alcohols, and water, as identified by UNIFAC groups). A chemical with 
+    groups of more than one class (e.g., a hydroxy acid) takes the largest 
+    parameter of its classes, as the strongest interaction governs 
+    association (e.g., the parameter listed for 2-ethoxyethanol is that of 
+    alcohols). All other pairs are zero (i.e., no association or solvation).
+
+    Examples
+    --------
+    Listed parameters:
+    
+    >>> import thermosteam as tmo
+    >>> chemicals = tmo.Chemicals(['AceticAcid', 'Water', 'Hexane'])
+    >>> tmo.equilibrium.Hayden_OConnell_etas(chemicals)
+    [[4.5, 2.5, 0.0], [2.5, 1.7, 0.0], [0.0, 0.0, 0.0]]
+
+    Lactic acid and methyl lactate are not listed and default to the 
+    parameters of their chemical classes:
+        
+    >>> chemicals = tmo.Chemicals(['LacticAcid', 'MethylLactate', 'Water'])
+    >>> tmo.equilibrium.Hayden_OConnell_etas(chemicals)
+    [[4.5, 2.5, 2.5], [2.5, 1.55, 1.55], [2.5, 1.55, 1.7]]
+
+    """
+    chemicals = tuple(chemicals)
+    N = len(chemicals)
+    etas = [[0.] * N for i in range(N)]
+    data = Hayden_OConnell_eta_data
+    class_etas = Hayden_OConnell_class_etas
+    classes = [
+        [name for name, groups in Hayden_OConnell_class_groups.items() 
+         if chemical.UNIFAC and not groups.isdisjoint(chemical.UNIFAC)]
+        for chemical in chemicals
+    ]
+    for i in range(N):
+        for j in range(i, N):
+            key = ' '.join(sorted_CAS_key([chemicals[i].CAS, chemicals[j].CAS]))
+            if key in data: 
+                eta = data[key]
+            else:
+                eta = max([class_etas[tuple(sorted([a, b]))] for a in classes[i] for b in classes[j]], default=0.)
+            etas[i][j] = etas[j][i] = eta
+    return etas
 
 def get_kijs(name, chemicals):
     """
