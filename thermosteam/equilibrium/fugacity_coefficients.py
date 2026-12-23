@@ -12,10 +12,13 @@ import thermosteam as tmo
 from .interaction_parameters import get_kijs
 from thermo import eos_mix
 from ..exceptions import InfeasibleRegion
+from ..hayden_oconnell import HaydenOConnell
 import numpy as np
 
 __all__ = ('FugacityCoefficients', 
-           'IdealFugacityCoefficients')
+           'IdealFugacityCoefficients',
+           'EOSFugacityCoefficients',
+           'HaydenOConnellFugacityCoefficients')
 
 
 class FugacityCoefficients:
@@ -68,7 +71,7 @@ class IdealFugacityCoefficients(FugacityCoefficients):
         return 1.
 
 
-class GCEOSFugacityCoefficients(FugacityCoefficients):
+class EOSFugacityCoefficients(FugacityCoefficients):
     """
     Abstract class for estimating fugacity coefficients using a generic cubic equation of state 
     when called with composition, temperature (K), and pressure (Pa).
@@ -79,7 +82,7 @@ class GCEOSFugacityCoefficients(FugacityCoefficients):
     
     """
     __slots__ = ('_chemicals', '_N_chemicals', '_eos', '_phase')
-    EOS = None # type[GCEOSMIX] Subclasses must implement this attribute.
+    EOS = None # type[EOSMIX] Subclasses must implement this attribute.
     cache = None # [dict] Subclasses must implement this attribute.
     chemsep_db = None # Optional[str] Name of chemsep data base for interaction parameters.
     
@@ -157,15 +160,80 @@ class GCEOSFugacityCoefficients(FugacityCoefficients):
     f = __call__
     args = ()
 
+class HaydenOConnellFugacityCoefficients(EOSFugacityCoefficients):
+    """
+    Create a HaydenOConnellFugacityCoefficients object that estimates 
+    fugacity coefficients of a vapor using the Hayden-O'Connell correlation 
+    for second virial coefficients [1]_ when called with composition, 
+    temperature (K), and pressure (Pa). If any pair of chemicals is strongly 
+    associating (e.g., carboxylic acids), the vapor follows the chemical 
+    theory of dimerization [2]_ [3]_. Otherwise, it follows the virial 
+    equation (see :mod:`~thermosteam.hayden_oconnell`). Fugacity coefficients 
+    of liquids are not available (they are estimated to be 1).
+    
+    Association and solvation parameters are given by 
+    :func:`~thermosteam.equilibrium.Hayden_OConnell_etas`.
+    
+    Parameters
+    ----------
+    chemicals : Iterable[:class:`~thermosteam.Chemical`]
+    phase : str
+        Either 'g' or 'l'.
+    
+    Attributes
+    ----------
+    association_threshold : float
+        The vapor follows the chemical theory if any association or solvation 
+        parameter is at least this value. Defaults to 4.5 (that of carboxylic 
+        acids), as recommended in [1]_.
+    
+    Examples
+    --------
+    Acetic acid dimerizes in the vapor, which lowers its fugacity coefficient
+    and raises that of water:
+    
+    >>> import thermosteam as tmo
+    >>> chemicals = tmo.Chemicals(['AceticAcid', 'Water'], cache=True)
+    >>> Phi = tmo.equilibrium.HaydenOConnellFugacityCoefficients(chemicals, 'g')
+    >>> Phi([0.5, 0.5], 390., 101325.)
+    array([0.448, 1.164])
+    
+    References
+    ----------
+    .. [1] Hayden, J. G.; O'Connell, J. P. A Generalized Method for Predicting 
+       Second Virial Coefficients. Ind. Eng. Chem. Process Des. Dev. 1975, 
+       14 (3), 209-216.
+    .. [2] Nothnagel, K. H.; Abrams, D. S.; Prausnitz, J. M. Generalized 
+       Correlation for Fugacity Coefficients in Mixtures at Moderate Pressures.
+       Application of Chemical Theory of Vapor Imperfections. Ind. Eng. Chem. 
+       Process Des. Dev. 1973, 12 (1), 25-35.
+    .. [3] Prausnitz, J. M.; Anderson, T. F.; Grens, E. A.; Eckert, C. A.; 
+       Hsieh, R.; O'Connell, J. P. Computer Calculations for Multicomponent 
+       Vapor-Liquid and Liquid-Liquid Equilibria; Prentice-Hall: Englewood 
+       Cliffs, NJ, 1980.
+    
+    """
+    __slots__ = ()
+    EOS = HaydenOConnell
+    cache = {}
+    association_threshold = 4.5
+    
+    def eos_parameters(self):
+        return dict(
+            **HaydenOConnell.parameters(self.chemicals), 
+            association_threshold=self.association_threshold
+        )
+
+
 dct = globals()    
 clsnames = []
-fugacity_coefficient_classes = []
+fugacity_coefficient_classes = [] # Cubic equations of state
 for name in ('PRMIX', 'SRKMIX', 'PR78MIX', 'VDWMIX', 'PRSVMIX',
              'PRSV2MIX', 'TWUPRMIX', 'TWUSRKMIX', 'APISRKMIX', 'IGMIX', 'RKMIX',
              'PRMIXTranslatedConsistent', 'PRMIXTranslatedPPJP', 'PRMIXTranslated',
              'SRKMIXTranslatedConsistent', 'PSRK', 'MSRKMIXTranslated',
              'SRKMIXTranslated'):
-    cls = GCEOSFugacityCoefficients.subclass(getattr(eos_mix, name))
+    cls = EOSFugacityCoefficients.subclass(getattr(eos_mix, name))
     clsname = cls.__name__
     clsnames.append(clsname)
     fugacity_coefficient_classes.append(cls)

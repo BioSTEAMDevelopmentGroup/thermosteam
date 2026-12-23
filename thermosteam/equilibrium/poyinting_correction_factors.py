@@ -10,8 +10,10 @@
 __all__ = ('PoyintingCorrectionFactors',
            'MockPoyintingCorrectionFactors',
            'IdealGasPoyintingCorrectionFactors',
+           'HaydenOConnellPoyintingCorrectionFactors',
            'poyinting_correction_factor_classes')
 from ..constants import R
+from ..hayden_oconnell import HaydenOConnell
 from numba import njit
 import numpy as np
 
@@ -179,4 +181,44 @@ class IdealGasPoyintingCorrectionFactors(PoyintingCorrectionFactors):
             Cn -= n * (T * d2V_dT2 * dP + (V - T * dV_dT) * dPsat_dT)
         return Cn
         
-poyinting_correction_factor_classes = [MockPoyintingCorrectionFactors, IdealGasPoyintingCorrectionFactors]
+class HaydenOConnellPoyintingCorrectionFactors(IdealGasPoyintingCorrectionFactors):
+    """
+    Create a HaydenOConnellPoyintingCorrectionFactors object that estimates 
+    poyinting correction factors times the fugacity coefficients of the pure 
+    saturated vapors when called with a temperature (K) and pressure (Pa). 
+    
+    The fugacity of a pure liquid at its vapor pressure is that of its 
+    saturated vapor. When the vapor is not ideal (e.g., most molecules of 
+    saturated acetic acid vapor are in dimers), this fugacity is well below 
+    the vapor pressure. The fugacity coefficients are given by 
+    the Hayden-O'Connell correlation (see 
+    :class:`~thermosteam.equilibrium.HaydenOConnellFugacityCoefficients`), 
+    with which this class should be used.
+    
+    Parameters
+    ----------
+    chemicals : Iterable[:class:`~thermosteam.Chemical`]
+    
+    Examples
+    --------
+    >>> import thermosteam as tmo
+    >>> chemicals = tmo.Chemicals(['AceticAcid', 'Water'], cache=True)
+    >>> PCF = tmo.equilibrium.HaydenOConnellPoyintingCorrectionFactors(chemicals)
+    >>> PCF(390., 101325.)
+    array([0.409, 0.979])
+    
+    """
+    __slots__ = ('_chemicals', '_eos')
+    
+    def __call__(self, T, P, Psats=None):
+        chemicals = self._chemicals
+        if Psats is None: Psats = np.array([i.Psat(T) for i in chemicals], dtype=float)
+        pcf = super().__call__(T, P, Psats)
+        if not hasattr(self, '_eos'): self._eos = HaydenOConnell(**HaydenOConnell.parameters(chemicals)).pures()
+        # There is no saturated vapor above the critical point, where
+        # extrapolated vapor pressures are limited to the critical pressure
+        return pcf * np.array([eos.to_TP(T, min(Psat, eos.Pcs[0])).phi_g for eos, Psat in zip(self._eos, Psats)])
+
+
+poyinting_correction_factor_classes = [MockPoyintingCorrectionFactors, IdealGasPoyintingCorrectionFactors, 
+                                       HaydenOConnellPoyintingCorrectionFactors]

@@ -129,6 +129,18 @@ class VLE(Equilibrium, phases='lg'):
             l=[('Water', 177.3), ('Ethanol', 3.622), ('Methanol', 6.509), ('Propanol', 0.1042)]),
         thermal_condition=ThermalCondition(T=363.85, P=101325))
     
+    Equilibrium given pressure and an objective function of the VLE object, 
+    which is zero at the vapor fraction of the solution (e.g., a liquid 
+    with 95 mol % water):
+    
+    >>> f = lambda vle: vle.imol['l', 'Water'] / vle.imol['l'].sum() - 0.95
+    >>> vle(f=f, P=101325)
+    >>> vle
+    VLE(imol=MolarFlowIndexer(
+            g=[('Water', 140.9), ('Ethanol', 27), ('Methanol', 34.51), ('Propanol', 0.9144)],
+            l=[('Water', 163.1), ('Ethanol', 3.004), ('Methanol', 5.493), ('Propanol', 0.08556)]),
+        thermal_condition=ThermalCondition(T=364.41, P=101325))
+    
     Equilibrium given temperature and pressure:
     
     >>> vle(T=363.88, P=101325)
@@ -376,6 +388,7 @@ class VLE(Equilibrium, phases='lg'):
     H_hat_tol = 1e-9
     S_hat_tol = 1e-9
     V_tol = 1e-16
+    f_tol = 1e-12
     x_tol = 1e-16
     y_tol = 1e-16
     
@@ -413,7 +426,7 @@ class VLE(Equilibrium, phases='lg'):
         self._index = ()
     
     def __call__(self, *, T=None, P=None, V=None, H=None, S=None, Q=None, B=None, x=None, y=None,
-                 gas_conversion=None, liquid_conversion=None, wt=False):
+                 f=None, gas_conversion=None, liquid_conversion=None, wt=False):
         """
         Perform vapor-liquid equilibrium.
 
@@ -437,16 +450,21 @@ class VLE(Equilibrium, phases='lg'):
             Molar composition of liquid (for binary mixtures).
         y : float, optional
             Molar composition of vapor (for binary mixtures).
+        f : function(vle), optional
+            Objective function. Should return a residual given the VLE object 
+            (at the specified pressure and a vapor fraction between 0 and 1), 
+            which is zero at the vapor fraction of the solution.
         wt : bool, optional
             If true, boil-up and vapor fraction specifications (B and V) are
             by weight (not by mol).
         
         Notes
         -----
-        You may only specify two of the following parameters: P, H, S, T, V, x, and y.
+        You may only specify two of the following parameters: P, H, S, T, V, x, y, and f.
         Additionally, If x or y is specified, the other parameter must be either
         P or T (e.g., x and V is invalid). Specifying V and either H or S is 
-        only implemented for the 'inside-out' method.
+        only implemented for the 'inside-out' method. If f is specified, the 
+        other parameter must be P.
         
         """
         if Q is not None:
@@ -477,9 +495,12 @@ class VLE(Equilibrium, phases='lg'):
         S_spec = S is not None
         x_spec = x is not None
         y_spec = y is not None
-        N_specs = (T_spec + P_spec + V_spec + H_spec + S_spec + x_spec + y_spec)
+        f_spec = f is not None
+        N_specs = (T_spec + P_spec + V_spec + H_spec + S_spec + x_spec + y_spec + f_spec)
         assert N_specs == 2, ("must pass two and only two of the following "
-                              "specifications: T, P, V, H, S, x, y")
+                              "specifications: T, P, V, H, S, x, y, f")
+        if f_spec and not P_spec:
+            raise NotImplementedError('specification f is only implemented with P')
         
         # Run equilibrium
         if T_spec:
@@ -504,8 +525,10 @@ class VLE(Equilibrium, phases='lg'):
                 self.set_PS(P, S, gas_conversion, liquid_conversion)
             elif x_spec:
                 self.set_Px(P, np.asarray(x))
-            else: # y_spec
+            elif y_spec:
                 self.set_Py(P, np.asarray(y))
+            else: # f_spec
+                self.set_Pf(P, f, gas_conversion, liquid_conversion)
         elif S_spec: # pragma: no cover
             if y_spec:
                 raise NotImplementedError('specification S and y is invalid')
@@ -1094,47 +1117,10 @@ class VLE(Equilibrium, phases='lg'):
             z_heavy = self._z_heavy
             if z_heavy: T_dew = z_heavy * self._dew_point.Tmax + (1 - z_heavy) * T_dew
 
-            converged = False
-            if self.method == 'inside-out' and not wt:
-                # Inside-out algorithm
-                z = self._z
-                z_light = self._z_light
-                z_heavy = self._z_heavy
-                Vt = z_light + V * (1. - z_light - z_heavy) # With respect to all chemicals
-                Ti = Tref = T_bubble + V * (T_dew - T_bubble) # Reference temperature of the simple models
-                B = dlnK = None
-                
-                def initialize():
-                    nonlocal B, dlnK
-                    K = self._K
-                    K[K < 1e-64] = 1e-64
-                    x, y = xy(z / (1. - Vt + Vt * K), K)
-                    # The sensitivity of partition coefficients to temperature is only 
-                    # fitted once at a second temperature level; Eq. (19) in [5]_
-                    lnK = self._lnK(x, y, Ti, P)
-                    dlnK = self._lnK(x, y, Ti + 1., P) - lnK
-                    u, A, w = io.fit_Kb_model(lnK, dlnK, y, Vt)
-                    B = (w * dlnK).sum() / (1. / (Ti + 1.) - 1. / Ti)
-                    return np.array([*u, A])
-                
-                def inner_loop(parameters, z):
-                    nonlocal Ti
-                    u = parameters[:-1]
-                    A = parameters[-1]
-                    # The Rachford-Rice equation is solved for log temperature
-                    logT = fsolve(
-                        io.vapor_fraction_residual, np.log(Ti), 
-                        (True, Ti, P, Vt, z, z_light, z_heavy, u, A, B, 0., Tref, P), 
-                        io.vapor_fraction_jacobian,
-                        full_output=True, xtol=1e-10,
-                    )[0]
-                    Ti = np.exp(logT[0])
-                    return Ti, P, Vt, u + A + B * (1. / Ti - 1. / Tref)
-                
-                def fit(T, P, V, x, y, v):
-                    return self._Kb_model_parameters(x, y, T, P, V, dlnK, B, 0., Tref, P)
-                
-                converged = self._solve_io(initialize, inner_loop, fit, None, gas_conversion, liquid_conversion)
+            converged = (
+                self.method == 'inside-out' and not wt
+                and self._set_PV_io(P, V, T_bubble, T_dew, gas_conversion, liquid_conversion)
+            )
             if converged:
                 T = self._T
                 v = self._v
@@ -1180,6 +1166,82 @@ class VLE(Equilibrium, phases='lg'):
                 ) / self._F_mass
             else:
                 self._H_hat = self.mixture.xH(self._phase_data, T, P) / self._F_mass
+    
+    def set_Pf(self, P, f, gas_conversion=None, liquid_conversion=None):
+        # Equilibrium at the vapor fraction where the objective function is zero.
+        # The guess is the vapor fraction of the phase data.
+        F_mol_vapor = self._imol['g'].sum()
+        F_mol = F_mol_vapor + self._imol['l'].sum()
+        V_guess = F_mol_vapor / F_mol if F_mol else None
+        self._setup(gas_conversion, liquid_conversion)
+        thermal_condition = self._thermal_condition
+        thermal_condition.P = self._P = P
+        if self._N == 0: raise NoEquilibrium('no chemicals to perform equilibrium')
+        index = self._index
+        vapor_mol = self._vapor_mol
+        liquid_mol = self._liquid_mol
+        V = None # Vapor fraction of the last equilibrium
+        if self._N == 1:
+            def residual(V_new):
+                nonlocal V
+                V = V_new
+                self._set_PV_chemical(P, V)
+                return f(self)
+        else:
+            # Bubble and dew points, as in `set_PV`
+            if liquid_conversion:
+                T_bubble, dz_bubble, y_bubble, _ = self._bubble_point.solve_Ty(self._z, P, liquid_conversion, scale=self._F_mol_vle)
+            else:
+                T_bubble, y_bubble = self._bubble_point.solve_Ty(self._z, P)
+                dz_bubble = None
+            z_light = self._z_light
+            if z_light: T_bubble = z_light * self._bubble_point.Tmin + (1 - z_light) * T_bubble
+            if gas_conversion:
+                T_dew, dz_dew, y, x_dew = self._dew_point.solve_Tx(self._z, P, gas_conversion, scale=self._F_mol_vle)
+            else:
+                T_dew, x_dew = self._dew_point.solve_Tx(self._z, P)
+                dz_dew = None
+            z_heavy = self._z_heavy
+            if z_heavy: T_dew = z_heavy * self._dew_point.Tmax + (1 - z_heavy) * T_dew
+            reactions = gas_conversion or liquid_conversion
+            def residual(V_new):
+                nonlocal V
+                V = V_new
+                self._refresh_K(V, y_bubble, x_dew, dz_bubble, dz_dew)
+                if not self._set_PV_io(P, V, T_bubble, T_dew, gas_conversion, liquid_conversion):
+                    raise RuntimeError(f'inside-out algorithm did not converge at a vapor fraction of {V:.3g}')
+                mol = self._mol_vle
+                if reactions: mol = mol + self._dmol_vle
+                thermal_condition.T = self._T
+                set_flows(vapor_mol, liquid_mol, index, self._v, mol)
+                return f(self)
+        
+        # Both phases have a composition between these vapor fractions
+        V0 = 1e-6
+        V1 = 1. - 1e-6
+        y0 = residual(V0)
+        y1 = residual(V1)
+        if y0 * y1 < 0.:
+            V_solution = flx.IQ_interpolation(
+                residual, V0, V1, y0, y1, V_guess, self.f_tol, self.f_tol, 
+                checkiter=False, checkbounds=False, maxiter=self.maxiter,
+            )
+        elif abs(y0) < abs(y1):
+            # Without a solution between a vapor fraction of 0 and 1, 
+            # equilibrium is at the vapor fraction closest to the solution
+            V_solution = V0
+        else:
+            V_solution = V1
+        if V != V_solution: residual(V_solution)
+        if self._N == 1: return
+        mol = self._mol_vle
+        if reactions:
+            mol = mol + self._dmol_vle
+            self._H_hat = (
+                self.mixture.xH(self._phase_data, self._T, P) + (self.chemicals.Hf[self._index] * mol).sum(0)
+            ) / self._F_mass
+        else:
+            self._H_hat = self.mixture.xH(self._phase_data, self._T, P) / self._F_mass
     
     def set_PS(self, P, S, gas_conversion=None, liquid_conversion=None):
         self._setup(gas_conversion, liquid_conversion)
@@ -2127,6 +2189,52 @@ class VLE(Equilibrium, phases='lg'):
         
         def fit(T, P, V, x, y, v):
             return self._lnK(x, y, T, P)
+        
+        return self._solve_io(initialize, inner_loop, fit, None, gas_conversion, liquid_conversion)
+    
+    def _set_PV_io(self, P, V, T_bubble, T_dew, gas_conversion=None, liquid_conversion=None):
+        """
+        Solve vapor-liquid equilibrium at the specified pressure and vapor
+        fraction by the inside-out algorithm, given the bubble and dew point
+        temperatures. Return whether it converged.
+        
+        """
+        z = self._z
+        z_light = self._z_light
+        z_heavy = self._z_heavy
+        Vt = z_light + V * (1. - z_light - z_heavy) # With respect to all chemicals
+        Ti = Tref = T_bubble + V * (T_dew - T_bubble) # Reference temperature of the simple models
+        B = dlnK = None
+        
+        def initialize():
+            nonlocal B, dlnK
+            K = self._K
+            K[K < 1e-64] = 1e-64
+            x, y = xy(z / (1. - Vt + Vt * K), K)
+            # The sensitivity of partition coefficients to temperature is only 
+            # fitted once at a second temperature level; Eq. (19) in [5]_
+            lnK = self._lnK(x, y, Ti, P)
+            dlnK = self._lnK(x, y, Ti + 1., P) - lnK
+            u, A, w = io.fit_Kb_model(lnK, dlnK, y, Vt)
+            B = (w * dlnK).sum() / (1. / (Ti + 1.) - 1. / Ti)
+            return np.array([*u, A])
+        
+        def inner_loop(parameters, z):
+            nonlocal Ti
+            u = parameters[:-1]
+            A = parameters[-1]
+            # The Rachford-Rice equation is solved for log temperature
+            logT = fsolve(
+                io.vapor_fraction_residual, np.log(Ti), 
+                (True, Ti, P, Vt, z, z_light, z_heavy, u, A, B, 0., Tref, P), 
+                io.vapor_fraction_jacobian,
+                full_output=True, xtol=1e-10,
+            )[0]
+            Ti = np.exp(logT[0])
+            return Ti, P, Vt, u + A + B * (1. / Ti - 1. / Tref)
+        
+        def fit(T, P, V, x, y, v):
+            return self._Kb_model_parameters(x, y, T, P, V, dlnK, B, 0., Tref, P)
         
         return self._solve_io(initialize, inner_loop, fit, None, gas_conversion, liquid_conversion)
     

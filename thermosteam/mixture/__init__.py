@@ -22,6 +22,7 @@ from ..free_energy import (
     liquid_extension_departure,
 )
 from ..lee_kesler import LeeKesler
+from ..hayden_oconnell import HaydenOConnell
 from ..base import PhaseHandle, MockPhaseTHandle, MockPhaseTPHandle, SparseVector, sparse
 from .ideal_mixture_model import (
     SinglePhaseIdealTMixtureModel,
@@ -40,7 +41,7 @@ from ..equilibrium.poyinting_correction_factors import MockPoyintingCorrectionFa
 from ..equilibrium import gibbs_excess_eos
 
 __all__ = ('Mixture', 'IdealMixture', 'GibbsExcessMixture', 'EOSMixture', 
-           'EOSGibbsExcessMixture')
+           'EOSGibbsExcessMixture', 'HaydenOConnellMixture')
 
 
 # %% Convenience for EOS
@@ -1166,8 +1167,14 @@ class EOSMixture(Mixture):
             S_ref += z * S_excess[i](T, P, ref=True)
         return S + (S_dep - S_ref) * eos_mol
 
+    @property
+    def options(self):
+        """[dict] Keyword arguments of `from_chemicals` that recreate the 
+        mixture with other chemicals."""
+        return dict(energy=self.energy)
+
     @classmethod
-    def from_chemicals(cls, chemicals, eos_chemical_index=None, cache=True, energy=None):
+    def from_chemicals(cls, chemicals, eos_chemical_index=None, cache=True, energy=None, **kwargs):
         """
         Create a EOSMixture object from chemical objects.
         
@@ -1185,6 +1192,8 @@ class EOSMixture(Mixture):
             Lee-Kesler equation of state with the mixing rules of Plöcker, 
             Knapp, and Prausnitz regardless of the cubic equation of state. 
             Defaults to the cubic equation of state.
+        **kwargs
+            Other parameters of the mixture (given by subclasses).
     
         Examples
         --------
@@ -1235,7 +1244,7 @@ class EOSMixture(Mixture):
         kappa = ThermalConductivityMixtureModel(get_phase_handles(chemicals, 'kappa'), mu.models, V.models, MWs, IDs)
         sigma = SurfaceTensionMixtureModel([getfield(i, 'sigma') for i in chemicals], V.models, IDs)
         epsilon = SinglePhaseIdealTMixtureModel([getfield(i, 'epsilon') for i in chemicals], 'epsilon')
-        return cls(chemicals, eos_chemical_index, Cn, H, S, mu, V, kappa, sigma, epsilon, MWs, energy)
+        return cls(chemicals, eos_chemical_index, Cn, H, S, mu, V, kappa, sigma, epsilon, MWs, energy, **kwargs)
     
     @classmethod
     def subclass(cls, EOS, name=None):
@@ -1294,8 +1303,191 @@ class EOSGibbsExcessMixture(EOSMixture):
         if EOS is self.EOS: return EOS.parameters(chemicals)
         return super().eos_parameters(EOS, chemicals) # Equation of state for departure energies
 
+class HaydenOConnellMixture(EOSMixture):
+    """
+    Create a HaydenOConnellMixture object for estimating mixture properties
+    with the Hayden-O'Connell correlation for second virial coefficients 
+    [1]_ in the gas phase. Gas enthalpies, entropies, heat capacities, and 
+    molar volumes are given by the virial equation or, if any pair of 
+    chemicals is strongly associating (e.g., carboxylic acids), by the 
+    chemical theory of dimerization [2]_ [3]_ (see 
+    :mod:`~thermosteam.hayden_oconnell`).
+    
+    The equation of state does not describe liquids. Liquids are ideal 
+    mixtures unless an activity coefficient model is given, in which case 
+    their enthalpies, entropies, and heat capacities include the excess 
+    terms of :class:`~thermosteam.mixture.GibbsExcessMixture`. Heats of 
+    vaporization and liquid molar volumes are molar weighted. Transport and 
+    interfacial properties are computed as in 
+    :class:`~thermosteam.mixture.EOSMixture`.
+    
+    Examples
+    --------
+    Enthalpy and heat capacity of an acetic acid and water vapor. The heat 
+    capacity is about three times that of an ideal gas because the dimers of 
+    acetic acid dissociate with temperature:
+    
+    >>> import thermosteam as tmo
+    >>> chemicals = tmo.Chemicals(['AceticAcid', 'Water'], cache=True)
+    >>> mixture = tmo.HaydenOConnellMixture.from_chemicals(chemicals)
+    >>> round(mixture.H('g', [0.5, 0.5], 400., 101325.))
+    45265
+    >>> round(mixture.Cn('g', [0.5, 0.5], 400., 101325.), 1)
+    168.3
+    
+    Include the excess enthalpy of the liquid by passing an activity 
+    coefficient model, and create a property package with the same vapor 
+    model for phase equilibrium:
+        
+    >>> Gamma = tmo.equilibrium.ModifiedUNIFACActivityCoefficients
+    >>> mixture = tmo.HaydenOConnellMixture.from_chemicals(chemicals, Gamma=Gamma)
+    >>> round(mixture.H('l', [0.5, 0.5], 350., 101325.))
+    5997
+    >>> thermo = tmo.Thermo(
+    ...     chemicals, mixture, Gamma=Gamma,
+    ...     Phi=tmo.equilibrium.HaydenOConnellFugacityCoefficients,
+    ...     PCF=tmo.equilibrium.HaydenOConnellPoyintingCorrectionFactors,
+    ... )
+    
+    The same property package by name:
+    
+    >>> thermo = tmo.Thermo(chemicals, pkg='Hayden-OConnell | Dortmund-UNIFAC')
+    >>> thermo.mixture
+    HaydenOConnellMixture(Gamma=ModifiedUNIFACActivityCoefficients, ...)
+    
+    References
+    ----------
+    .. [1] Hayden, J. G.; O'Connell, J. P. A Generalized Method for Predicting 
+       Second Virial Coefficients. Ind. Eng. Chem. Process Des. Dev. 1975, 
+       14 (3), 209-216.
+    .. [2] Nothnagel, K. H.; Abrams, D. S.; Prausnitz, J. M. Generalized 
+       Correlation for Fugacity Coefficients in Mixtures at Moderate Pressures.
+       Application of Chemical Theory of Vapor Imperfections. Ind. Eng. Chem. 
+       Process Des. Dev. 1973, 12 (1), 25-35.
+    .. [3] Prausnitz, J. M.; Anderson, T. F.; Grens, E. A.; Eckert, C. A.; 
+       Hsieh, R.; O'Connell, J. P. Computer Calculations for Multicomponent 
+       Vapor-Liquid and Liquid-Liquid Equilibria; Prentice-Hall: Englewood 
+       Cliffs, NJ, 1980.
+    
+    """
+    __slots__ = ('Gamma', 'association_threshold')
+    EOS = HaydenOConnell
+    cache = {}
+    liquid_phases = GibbsExcessMixture.liquid_phases
+    
+    # Excess energies of liquids are those of GibbsExcessMixture
+    _lngammas = GibbsExcessMixture._lngammas
+    _dlngammas_dT = GibbsExcessMixture._dlngammas_dT
+    _HE = GibbsExcessMixture._HE
+    _SE = GibbsExcessMixture._SE
+    CnE = GibbsExcessMixture.CnE
+    
+    def __init__(self, chemicals, eos_chemical_index, 
+                 Cn_ideal, H_ideal, S_ideal, 
+                 mu, V, kappa, sigma, epsilon, MWs, energy=None,
+                 Gamma=None, association_threshold=4.5):
+        self.Gamma = Gamma
+        self.association_threshold = association_threshold
+        super().__init__(chemicals, eos_chemical_index, Cn_ideal, H_ideal, S_ideal, 
+                         mu, V, kappa, sigma, epsilon, MWs, energy)
+    
+    @classmethod
+    def from_chemicals(cls, chemicals, eos_chemical_index=None, cache=True, energy=None,
+                       Gamma=None, association_threshold=4.5):
+        """
+        Create a HaydenOConnellMixture object from chemical objects.
+        
+        Parameters
+        ----------
+        chemicals : Iterable[Chemical]
+            For retrieving pure component chemical data.
+        eos_chemical_index : Dict[int, tuple[int, Chemical]]
+            index-(eos_index, eos_chemical) pairs.
+        cache : optional
+            Whether or not to use cached chemicals and cache new chemicals. Defaults to True.
+        energy : str, optional
+            Method for the departures of gas enthalpies, entropies, and heat 
+            capacities (see :class:`~thermosteam.mixture.EOSMixture`). 
+            Defaults to Hayden-O'Connell.
+        Gamma : type[ActivityCoefficients], optional
+            Activity coefficient model for the excess energies of liquids.
+            Defaults to ideal liquids.
+        association_threshold : float, optional
+            The vapor follows the chemical theory if any association or 
+            solvation parameter is at least this value. Defaults to 4.5 (that 
+            of carboxylic acids), as recommended in [1]_.
+        
+        """
+        return super().from_chemicals(chemicals, eos_chemical_index, cache, energy, 
+                                      Gamma=Gamma, association_threshold=association_threshold)
+    
+    @property
+    def options(self):
+        return dict(energy=self.energy, Gamma=self.Gamma, association_threshold=self.association_threshold)
+    
+    def eos_parameters(self, EOS, chemicals):
+        if EOS is HaydenOConnell: 
+            return dict(**EOS.parameters(chemicals), association_threshold=self.association_threshold)
+        return super().eos_parameters(EOS, chemicals) # Equation of state for departure energies
+
+    def Hvap(self, mol, T, P=None):
+        return IdealHvapModel(self.chemicals)(mol, T)
+    
+    def dh_dep_dzs(self, phase, mol, T, P):
+        if phase == 'g': return super().dh_dep_dzs(phase, mol, T, P)
+        if self.Gamma is None: return np.zeros(len(self.chemicals))
+        return GibbsExcessMixture.dh_dep_dzs(self, phase, mol, T, P)
+
+    def Cn(self, phase, mol, T, P=101325):
+        """Return heat capacity [J/mol/K]."""
+        if phase == 'g': return super().Cn(phase, mol, T, P)
+        Cn = self.Cn_ideal(phase, mol, T, P)
+        if self.Gamma and phase in self.liquid_phases: Cn += self.CnE(mol, T, P)
+        return Cn
+
+    def H(self, phase, mol, T, P):
+        """Return enthalpy [J/mol]."""
+        if phase == 'g': return super().H(phase, mol, T, P)
+        if mol.__class__ is not SparseVector: mol = SparseVector(mol)
+        H = self.H_ideal(phase, mol, T, P)
+        if phase in self.liquid_phases:
+            # Liquids are referenced to the gas by the departure of the 
+            # saturated vapor at the normal boiling point
+            eos_chemical_index = self.eos_chemical_index
+            H_excess = self.H_excess['l']
+            for i, j in mol.dct.items():
+                if i in eos_chemical_index: H += j * H_excess[eos_chemical_index[i][0]](T, P)
+            if self.Gamma: H += self._HE(mol, T, P)
+        return H
+
+    def S(self, phase, mol, T, P):
+        """Return entropy [J/mol/K]."""
+        if phase == 'g': return super().S(phase, mol, T, P)
+        if mol.__class__ is not SparseVector: mol = SparseVector(mol)
+        S = self.S_ideal(phase, mol, T, P)
+        if phase in self.liquid_phases:
+            eos_chemical_index = self.eos_chemical_index
+            S_excess = self.S_excess['l']
+            for i, j in mol.dct.items():
+                if i in eos_chemical_index: S += j * S_excess[eos_chemical_index[i][0]](T, P)
+            if self.Gamma: S += self._SE(mol, T, P)
+        return S
+
+    def __repr__(self):
+        if self.Gamma is None: return f"{type(self).__name__}(...)"
+        return f"{type(self).__name__}(Gamma={self.Gamma.__name__}, ...)"
+
+    def _info(self):
+        info = (
+            f"{type(self).__name__}(\n"
+            f"    eos_chemicals=[{', '.join([i.ID for _, i in self.eos_chemical_index.values()])}]"
+        )
+        if self.Gamma is not None: info += f",\n    Gamma={self.Gamma.__name__}"
+        return info + "\n)"
+
+
 dct = globals()
-mixture_classes = [IdealMixture, GibbsExcessMixture]    
+mixture_classes = [IdealMixture, GibbsExcessMixture, HaydenOConnellMixture]    
 clsnames = []
 for name in ('PRMIX', 'SRKMIX', 'PR78MIX', 'VDWMIX', 'PRSVMIX',
              'PRSV2MIX', 'TWUPRMIX', 'TWUSRKMIX', 'APISRKMIX', 'IGMIX', 'RKMIX',

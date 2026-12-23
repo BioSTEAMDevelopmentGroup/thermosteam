@@ -111,10 +111,14 @@ def as_material_array(material, basis, phases, chemicals):
 # %% Extent of reaction (stoichiometric), kinetic, and equilibrium
 
 def conversion_bounds(stoichiometry, material):
-    conversion = -material / stoichiometry
+    # Chemicals that are not in the reaction do not limit the conversion
+    stoichiometry = stoichiometry.to_array()
+    material = material.to_array()
+    reactants = stoichiometry < 0
+    products = stoichiometry > 0
     bounds = (
-        conversion[stoichiometry < 0].min(), # Amount reacted per reactant basis
-        conversion[stoichiometry > 0].max(), # Amount produced per reactant basis
+        (material[reactants] / -stoichiometry[reactants]).min(), # Amount reacted per reactant basis
+        -(material[products] / stoichiometry[products]).min(), # Amount produced per reactant basis
     )
     return bounds
 
@@ -549,7 +553,10 @@ class Reaction:
         values, config, original = as_material_array(
             material, self._basis, self._phases, self.chemicals
         )
-        conversion = equilibrium_rate(self.rate, self.stoichiometry, material, values) * self.stoichiometry
+        if self.rate is None: # The conversion is given
+            conversion = self._conversion(values)
+        else:
+            conversion = equilibrium_rate(self.rate, self.stoichiometry, material, values) * self.stoichiometry
         if config: material._imol.reset_chemicals(*config)
         return conversion
     
@@ -1362,6 +1369,44 @@ class ReactionSet:
     
     def equilibrium(self, material, T, P, phase):
         raise NotImplementedError('equilibrium of reaction sets not implemented in BioSTEAM (yet)')
+    
+    def equilibrium_conversion(self, material):
+        """
+        Return the change in material at the chemical equilibrium of all 
+        reactions with a rate, after the given conversion of those without 
+        one. Each reaction is brought to its own equilibrium in turn until 
+        the material does not change.
+        
+        """
+        values, config, original = as_material_array(
+            material, self._basis, self._phases, self.chemicals
+        )
+        initial = values.to_array()
+        reactant_index = self._reactant_index
+        X = self._X
+        kinetics = []
+        for i, (rate, stoichiometry) in enumerate(zip(self._rate, self._stoichiometry)):
+            if rate is None:
+                values += X[i] * initial[reactant_index[i]] * stoichiometry
+            else:
+                kinetics.append((rate, stoichiometry))
+        
+        def equilibrium_of_each_reaction(flows):
+            values[:] = flows
+            for rate, stoichiometry in kinetics:
+                flows = flows + equilibrium_rate(rate, stoichiometry, material, values) * stoichiometry.to_array()
+                values[:] = flows
+            return flows
+        
+        flows = values.to_array()
+        if kinetics:
+            flows = flx.fixed_point(
+                equilibrium_of_each_reaction, flows, 
+                xtol=1e-9 * initial.sum(), maxiter=100, checkiter=False,
+            )
+        values[:] = initial
+        if config: material._imol.reset_chemicals(*config)
+        return SparseVector(flows - initial)
         
     def __iter__(self):
         for i in range(self._X.size): yield ReactionItem(self, i)
