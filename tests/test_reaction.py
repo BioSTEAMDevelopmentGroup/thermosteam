@@ -422,8 +422,189 @@ def test_repr():
     fermentation = eval(repr(fermentation))
     cell_growth = eval(repr(cell_growth))
     cellulosic_rxnsys = eval(repr(cellulosic_rxnsys))
-    
-    
+
+def test_atomic_balance_correction_of_yeast_with_too_little_nutrients():
+    # Yeast needs about 53 mol of N per mol of S, but ammonium sulfate only
+    # supplies 2. As the only nutrient, it cannot meet both requirements:
+    # there is too little N and too much S. C, H, and O can still be balanced
+    # by CO2, water, and O2.
+    # Yeast composition: https://bionumbers.hms.harvard.edu/bionumber.aspx?id=101801
+    Yeast = tmo.Chemical(
+        'Yeast', search_db=False, formula='CH1.61O0.56N0.16S0.003', phase='s', default=True
+    )
+    AmmoniumSulfate = tmo.Chemical(
+        'AmmoniumSulfate', search_db=False, formula='N2H8SO4', phase='l', default=True
+    )
+    chemicals = tmo.Chemicals(['Glucose', 'O2', 'CO2', 'Water', AmmoniumSulfate, Yeast])
+    tmo.settings.set_thermo(chemicals)
+    # Half of the carbon in glucose becomes yeast
+    growth = tmo.Reaction(
+        'Glucose + O2 + AmmoniumSulfate -> 3Yeast + CO2 + Water', 
+        reactant='Glucose', X=1.,
+    )
+    with pytest.warns(UserWarning, match='atomic balance'):
+        growth.correct_atomic_balance(constants=['Glucose', 'Yeast'])
+    generated = {
+        element: sum([growth.istoichiometry[i.ID] * i.atoms.get(element, 0.) for i in chemicals])
+        for element in 'CHONS'
+    }
+    assert_allclose([generated[i] for i in 'CHO'], 0., atol=1e-9)
+    assert generated['N'] > 0.01 # Yeast has more N than supplied
+    assert generated['S'] < -0.01 # More S is supplied than yeast has
+    assert_allclose(growth.istoichiometry['Glucose', 'Yeast', 'CO2'], [-1., 3., 3.])
+
+def test_reaction_subtraction_in_place():
+    # Removing the lactic acid route (25% of glucose) from the overall reaction
+    # (75% of glucose) leaves fermentation to ethanol (50% of glucose)
+    tmo.settings.set_thermo(['Glucose', 'Ethanol', 'CO2', 'LacticAcid'], cache=True)
+    ethanol = tmo.Reaction('Glucose -> 2Ethanol + 2CO2', reactant='Glucose', X=0.5)
+    lactic_acid = tmo.Reaction('Glucose -> 2LacticAcid', reactant='Glucose', X=0.25)
+    reaction = ethanol + lactic_acid
+    reaction -= lactic_acid
+    assert_allclose(reaction.X, 0.5)
+    assert_allclose(
+        reaction.istoichiometry['Glucose', 'Ethanol', 'CO2', 'LacticAcid'],
+        [-1., 2., 2., 0.], atol=1e-12
+    )
+
+def test_backwards_reaction():
+    # The reverse of ammonia synthesis is ammonia decomposition;
+    # the synthesis reaction remains the same
+    tmo.settings.set_thermo(['N2', 'H2', 'NH3'], cache=True)
+    synthesis = tmo.Reaction('N2 + 3H2 -> 2NH3', reactant='N2', X=0.2)
+    decomposition = synthesis.backwards()
+    assert decomposition.reactant == 'NH3'
+    assert_allclose(decomposition.istoichiometry['N2', 'H2', 'NH3'], [0.5, 1.5, -1.])
+    assert synthesis.reactant == 'N2'
+    assert_allclose(synthesis.istoichiometry['N2', 'H2', 'NH3'], [-1., -3., 2.])
+
+def test_backwards_reaction_with_phases():
+    # The reverse of hydrogen combustion is water electrolysis
+    tmo.settings.set_thermo(['Water', 'H2', 'O2'], cache=True)
+    combustion = tmo.Reaction('H2,g + 0.5O2,g -> Water,l', reactant='H2', X=1.)
+    electrolysis = combustion.backwards()
+    stream = tmo.MultiStream(None, l=[('Water', 2.)], phases='lg')
+    electrolysis(stream)
+    assert_allclose(stream.imol['l', 'Water'], 0., atol=1e-12)
+    assert_allclose(stream.imol['g', ('H2', 'O2')], [2., 1.])
+
+    # The reverse of water electrolysis is hydrogen combustion
+    combustion = electrolysis.backwards('H2')
+    combustion(stream)
+    assert_allclose(stream.imol['l', 'Water'], 2.)
+    assert_allclose(stream.imol['g', ('H2', 'O2')], 0., atol=1e-12)
+
+def test_backwards_parallel_reaction_with_phases():
+    # The reverse of water electrolysis is hydrogen combustion
+    tmo.settings.set_thermo(['Water', 'H2', 'O2'], cache=True)
+    electrolysis = tmo.ParallelReaction([
+        tmo.Reaction('Water,l -> H2,g + 0.5O2,g', reactant='Water', X=1.)
+    ])
+    combustion = electrolysis.backwards('H2')
+    stream = tmo.MultiStream(None, g=[('H2', 2.), ('O2', 1.)])
+    combustion(stream)
+    assert_allclose(stream.imol['l', 'Water'], 2.)
+    assert_allclose(stream.imol['g', ('H2', 'O2')], 0., atol=1e-12)
+
+def test_mass_balance_correction_with_phases():
+    # Electrolysis of 9 kg of water gives 1 kg of hydrogen and 8 kg of oxygen
+    tmo.settings.set_thermo(['Water', 'H2', 'O2'], cache=True)
+    electrolysis = tmo.Reaction(
+        'Water,l -> H2,g + 8O2,g', reactant='Water', X=1., basis='wt'
+    )
+    electrolysis.correct_mass_balance()
+    assert_allclose(electrolysis.istoichiometry['l', 'Water'], -1.)
+    assert_allclose(electrolysis.istoichiometry['g', ('H2', 'O2')], [1/9, 8/9])
+
+    # Electrolysis of 2 mol of water gives 2 mol of hydrogen and 1 mol of oxygen
+    electrolysis = tmo.Reaction('Water,l -> 2H2,g + O2,g', reactant='Water', X=1.)
+    electrolysis.correct_mass_balance()
+    assert_allclose(electrolysis.istoichiometry['l', 'Water'], -1.)
+    assert_allclose(electrolysis.istoichiometry['g', ('H2', 'O2')], [1., 0.5], rtol=1e-3)
+
+def test_reaction_system_indices():
+    # Ethanol fermentation and oxidation to acetic acid do not involve lactic acid
+    chemicals = tmo.Chemicals(
+        ['Glucose', 'Ethanol', 'CO2', 'O2', 'AceticAcid', 'Water', 'LacticAcid'], cache=True
+    )
+    tmo.settings.set_thermo(chemicals)
+    system = tmo.ReactionSystem(
+        tmo.Reaction('Glucose -> 2Ethanol + 2CO2', reactant='Glucose', X=0.9),
+        tmo.Reaction('Ethanol + O2 -> AceticAcid + Water', reactant='Ethanol', X=0.1),
+    )
+    involved = {chemicals.tuple[i].ID for i in system.reaction_indices()}
+    assert involved == {'Glucose', 'Ethanol', 'CO2', 'O2', 'AceticAcid', 'Water'}
+
+def test_parallel_reaction_with_new_chemicals():
+    # Of 4 mol of glucose, 2 become ethanol and CO2 and 1 becomes lactic acid,
+    # regardless of the order and number of chemicals
+    tmo.settings.set_thermo(['Glucose', 'Ethanol', 'CO2', 'LacticAcid'], cache=True)
+    fermentation = tmo.ParallelReaction([
+        tmo.Reaction('Glucose -> 2Ethanol + 2CO2', reactant='Glucose', X=0.5),
+        tmo.Reaction('Glucose -> 2LacticAcid', reactant='Glucose', X=0.25),
+    ])
+    tmo.settings.set_thermo(['Water', 'LacticAcid', 'CO2', 'Ethanol', 'Glucose'], cache=True)
+    fermentation.reset_chemicals(tmo.settings.chemicals)
+    stream = tmo.Stream(None, Glucose=4., Water=1.)
+    fermentation(stream)
+    assert_allclose(
+        stream.imol['Glucose', 'Ethanol', 'CO2', 'LacticAcid', 'Water'], [1., 4., 4., 2., 1.]
+    )
+
+def test_net_conversion_with_phases():
+    # 90% of the liquid water is converted by electrolysis
+    tmo.settings.set_thermo(['Water', 'H2', 'O2'], cache=True)
+    electrolysis = tmo.Reaction('Water,l -> H2,g + 0.5O2,g', reactant='Water', X=0.9)
+    for reaction in (
+            electrolysis,
+            tmo.ParallelReaction([electrolysis]),
+            tmo.ReactionSystem(electrolysis),
+        ):
+        assert_allclose(reaction.X_net(indexer=True)['l', 'Water'], 0.9)
+
+def test_lowercase_chemicals_in_reaction_equation():
+    # Dehydration of 1 mol of ethanol gives 1 mol of ethylene and 1 mol of water;
+    # the first letter of a chemical is not an exponent
+    tmo.settings.set_thermo(
+        tmo.Chemicals([tmo.Chemical('ethanol'), tmo.Chemical('ethylene'), 'Water'])
+    )
+    dehydration = tmo.Reaction(
+        '1e-2ethanol,l -> 1e-2ethylene,g + 1e-2Water,l', reactant='ethanol', X=1.
+    )
+    stream = tmo.MultiStream(None, l=[('ethanol', 1.)], phases='lg')
+    dehydration(stream)
+    assert_allclose(stream.imol['l', ('ethanol', 'Water')], [0., 1.], atol=1e-12)
+    assert_allclose(stream.imol['g', 'ethylene'], 1.)
+
+def test_conversion_over_100_percent():
+    # Two reactions cannot consume 120% of the glucose
+    tmo.settings.set_thermo(['Glucose', 'Ethanol', 'CO2', 'LacticAcid'], cache=True)
+    fermentation = tmo.ParallelReaction([
+        tmo.Reaction('Glucose -> 2Ethanol + 2CO2', reactant='Glucose', X=0.9),
+        tmo.Reaction('Glucose -> 2LacticAcid', reactant='Glucose', X=0.3),
+    ])
+    with pytest.raises(RuntimeError, match='Glucose.*over 100%'):
+        fermentation(tmo.Stream(None, Glucose=1.))
+
+def test_basis_of_reaction_with_kinetics():
+    # The rate is by mol, so the reaction must remain by mol
+    tmo.settings.set_thermo(['N2', 'H2', 'NH3'], cache=True)
+    synthesis = tmo.Reaction('N2 + 3H2 -> 2NH3', reactant='N2', rate=lambda stream: 0.1)
+    with pytest.raises(RuntimeError):
+        synthesis.basis = 'wt'
+    assert synthesis.basis == 'mol'
+    assert_allclose(synthesis.istoichiometry['N2', 'H2', 'NH3'], [-1., -3., 2.])
+
+def test_reaction_system_with_different_phases():
+    # Reactions with and without phases cannot be part of the same system
+    tmo.settings.set_thermo(['Water', 'H2', 'O2'], cache=True)
+    with pytest.raises(ValueError, match='same phases'):
+        tmo.ReactionSystem(
+            tmo.Reaction('Water,l -> H2,g + 0.5O2,g', reactant='Water', X=1.),
+            tmo.Reaction('Water -> H2 + 0.5O2', reactant='Water', X=1.),
+        )
+
+
 if __name__ == '__main__':
     test_reaction()
     test_reaction_enthalpy_balance()
@@ -431,3 +612,16 @@ if __name__ == '__main__':
     test_reactive_phase_equilibrium_no_kinetics()
     test_reactive_phase_equilibrium_with_kinetics()
     test_repr()
+    test_atomic_balance_correction_of_yeast_with_too_little_nutrients()
+    test_reaction_subtraction_in_place()
+    test_backwards_reaction()
+    test_backwards_reaction_with_phases()
+    test_backwards_parallel_reaction_with_phases()
+    test_mass_balance_correction_with_phases()
+    test_reaction_system_indices()
+    test_parallel_reaction_with_new_chemicals()
+    test_net_conversion_with_phases()
+    test_lowercase_chemicals_in_reaction_equation()
+    test_conversion_over_100_percent()
+    test_basis_of_reaction_with_kinetics()
+    test_reaction_system_with_different_phases()
