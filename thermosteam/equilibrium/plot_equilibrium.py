@@ -257,6 +257,7 @@ def plot_vle_phase_envelope(
 def plot_vlle_phase_envelope(
         chemicals, T=None, P=None, thermo=None, N=None,
         ylim=None, vc=None, lc=None, llc=None, tc=None, xticks=None, yticks=None,
+        dark=False,
     ): # pragma: no cover
     """
     Plot the vapor-liquid-liquid equilibrium (VLLE) phase envelope of a binary
@@ -295,6 +296,9 @@ def plot_vlle_phase_envelope(
         Color of liquid-liquid solubility lines.
     tc : str, optional
         Color of three-phase line.
+    dark : bool, optional
+        Whether to use light lines and text, e.g., for figures with matplotlib's 
+        'dark_background' style. Defaults to False.
 
     Examples
     --------
@@ -409,7 +413,7 @@ def plot_vlle_phase_envelope(
     if vc is None: vc = colors.red.RGBn
     if lc is None: lc = colors.blue.RGBn
     if llc is None: llc = colors.purple.RGBn
-    if tc is None: tc = colors.neutral_shade.RGBn
+    if tc is None: tc = colors.neutral_tint.RGBn if dark else colors.neutral_shade.RGBn
     plt.figure()
     for i, (ys, Ms) in enumerate(vapor):
         plt.plot(ys, Ms, c=vc, label=None if i else 'Dew point (vapor)')
@@ -434,6 +438,7 @@ def plot_vlle_phase_envelope(
 def plot_sle_binary_phase_envelope(
         chemicals, P=None, thermo=None, N=None, dCp=None,
         ylim=None, lc=None, ec=None, xticks=None, yticks=None,
+        dark=False,
     ): # pragma: no cover
     """
     Plot the solid-liquid equilibrium (SLE) phase envelope of a binary
@@ -465,6 +470,9 @@ def plot_sle_binary_phase_envelope(
         Color of liquidus lines.
     ec : str, optional
         Color of eutectic line.
+    dark : bool, optional
+        Whether to use light lines and text, e.g., for figures with matplotlib's 
+        'dark_background' style. Defaults to False.
 
     Returns
     -------
@@ -526,13 +534,13 @@ def plot_sle_binary_phase_envelope(
     ylim = (min(ylim[0], min(yticks)), max(ylim[1], max(yticks)))
 
     if lc is None: lc = colors.blue.RGBn
-    if ec is None: ec = colors.neutral_shade.RGBn
+    if ec is None: ec = colors.neutral_tint.RGBn if dark else colors.neutral_shade.RGBn
     plt.figure()
     for i, (xs, Ts) in enumerate(branches):
         plt.plot(xs, Ts, c=lc, label=None if i else 'Liquidus')
     plt.plot([0, 1], [T_eutectic, T_eutectic], c=ec, label='Eutectic line')
     # Label phase regions (if wide enough)
-    text = dict(ha='center', va='center', color=colors.neutral_shade.RGBn)
+    text = dict(ha='center', va='center', color='white' if dark else colors.neutral_shade.RGBn)
     plt.text(0.5, 0.5 * (ylim[0] + T_eutectic), f'{IDs[0]}(s) + {IDs[1]}(s)', **text)
     T = T_eutectic + 0.5 * (T_max - T_eutectic)
     (xs_a, Ts_a), (xs_b, Ts_b) = branches
@@ -540,7 +548,7 @@ def plot_sle_binary_phase_envelope(
     x_ub = np.interp(T, Ts_a, xs_a) if T < Ts_a[-1] else 1.
     plt.text(0.5 * (x_lb + x_ub), T, 'Liquid', **text)
     for (xs, Ts), x_edge, ID in zip(branches, (1., 0.), IDs):
-        T = T_eutectic + 0.3 * (Ts[-1] - T_eutectic)
+        T = T_eutectic + 0.2 * (Ts[-1] - T_eutectic)
         x_liquidus = np.interp(T, Ts, xs)
         if abs(x_edge - x_liquidus) < 0.3: continue
         plt.text(0.5 * (x_liquidus + x_edge), T, f'Liquid + {ID}(s)', **text)
@@ -560,7 +568,10 @@ def plot_lle_ternary_diagram(
         tie_color=None,
         N_tie_lines=5,
         N_equilibrium_grids=20,
-        method=None
+        method=None,
+        dark=False,
+        tick_step=10,
+        fontsize=12,
     ): # pragma: no cover
     """
     Plot the ternary phase diagram of chemicals in liquid-liquid equilibrium.
@@ -586,6 +597,13 @@ def plot_lle_ternary_diagram(
         Number of tie lines. The default is 5.
     N_equilibrium_grids : int, optional
         Number of solute composition points to plot. The default is 20.
+    dark : bool, optional
+        Whether to use light lines and text on a dark plot background, e.g., for 
+        figures with matplotlib's 'dark_background' style. Defaults to False.
+    tick_step : int, optional
+        Spacing of ticks and grid lines [wt. %]. The default is 10.
+    fontsize : float, optional
+        Font size of labels; tick labels are slightly smaller. The default is 12.
 
     Returns
     -------
@@ -671,23 +689,40 @@ def plot_lle_ternary_diagram(
     ys = (f(xs) * coef).sum(axis=1)
     binodal = np.clip([xs, ys, 100 - xs - ys], 0, None).T
     binodal /= binodal.sum(axis=1, keepdims=True) / 100
+    if dark:
+        axis_color = 'white'
+        if color is None: color = 'white'
+        if tie_color is None: tie_color = colors.neutral_tint.RGBn
+    else:
+        axis_color = 'black'
+        if color is None: color = colors.neutral_shade.RGBn
+        if tie_color is None: tie_color = colors.grey_shade.RGBn
+    axes_colors = dict.fromkeys('lbr', axis_color)
     fig, tax = ternary.figure(scale=100)
-    tax.boundary(linewidth=2.0)
-    tax.gridlines(color=colors.grey_tint.RGBn, multiple=10)
-    fontsize = 12
-    offset = 0.14
+    if dark: tax.set_background_color('black', alpha=1)
+    tax.boundary(linewidth=2.0, axes_colors=axes_colors)
+    tax.gridlines(color=colors.grey_tint.RGBn, multiple=tick_step)
+    # Label positions keep clear of each other as the font size increases
+    scale = fontsize / 12
+    offset = 0.2 * scale
+    shift = 0.25 * (scale - 1)
+    corner = 0.12 - 0.08 * scale
+    top = 1.32 - 0.12 * scale
+    side = 0.5 + 0.1 * scale
     C, A, S = [to_searchable_format(i) for i in IDs]
-    tax.right_corner_label(8*' ' + 'Carrier', fontsize=fontsize)
-    tax.top_corner_label('Solute\n', fontsize=fontsize)
-    tax.left_corner_label('Solvent' + 8*' ', fontsize=fontsize)
+    tax.right_corner_label(8*' ' + 'Carrier', fontsize=fontsize, color=axis_color,
+                           position=(1 + shift, corner, 0))
+    tax.top_corner_label('Solute\n', fontsize=fontsize, color=axis_color,
+                         position=(0.5 - 0.5 * top, top, 0))
+    tax.left_corner_label('Solvent' + 8*' ', fontsize=fontsize, color=axis_color,
+                          position=(-0.04 - shift, corner, 0))
     tax.left_axis_label(f'{S} wt. %', fontsize=fontsize,
-                        offset=offset)
+                        position=(-offset, side, 0), color=axis_color)
     tax.right_axis_label(f'{A} wt. %', fontsize=fontsize,
-                         offset=offset)
+                         position=(1 - side + offset, side, 0), color=axis_color)
     tax.bottom_axis_label(f'{C} wt. %', fontsize=fontsize,
-                          offset=offset)
-    if color is None: color = 'k'
-    tax.plot(binodal, c=colors.neutral_shade.RGBn)
+                          position=(0.5 + 0.25 * offset, -0.5 * offset, 0), color=axis_color)
+    tax.plot(binodal, c=color)
     
     if tie_line_points is None:
         assert N_tie_lines, "must specify number of tie lines if no equilibrium points are given"
@@ -699,11 +734,11 @@ def plot_lle_ternary_diagram(
         assert N_tie_lines is None, "cannot specify number of tie lines if equilibrium points are given"
         tie_lines = [split(np.asarray(z, float)) for z in tie_line_points]
         tie_lines = [i for i in tie_lines if i is not None]
-    if tie_color is None: tie_color = colors.grey_shade.RGBn
     for x, y in tie_lines:
         tax.line(x, y, ls='--', c=tie_color)
     
-    tax.ticks(axis='lbr', multiple=10, linewidth=1, offset=0.025)
+    tax.ticks(axis='lbr', multiple=tick_step, linewidth=1, offset=0.025 * scale, 
+              fontsize=10 * scale, axes_colors=axes_colors)
     tax.get_axes().axis('off')
     tax.clear_matplotlib_ticks()
     return tax

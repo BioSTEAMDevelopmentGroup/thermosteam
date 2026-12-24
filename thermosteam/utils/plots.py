@@ -27,7 +27,6 @@ __all__ = (
 plt.rcParams.update({
     "figure.facecolor": (1, 1, 1, 0.95),
     "axes.facecolor": (1, 1, 1, 0.95),
-    "legend.facecolor": (1, 1, 1, 0.95),
     "savefig.facecolor": (1, 1, 1, 0.95),
 })
 
