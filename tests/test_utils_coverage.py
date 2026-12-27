@@ -498,6 +498,24 @@ def test_registry_utilities():
     with pytest.raises(RuntimeError):
         registry.check_valid_alias('1a')
 
+def test_partition_replaces_outlet_flows():
+    # Outlets may have flows from a previous run
+    from thermosteam import separations
+    tmo.settings.set_thermo(['Water', 'Ethanol'], cache=True)
+    feed = tmo.Stream(None, Water=10, Ethanol=5)
+    top = tmo.Stream(None)
+    bottom = tmo.Stream(None)
+    IDs = ('Water', 'Ethanol')
+    for K, phi in (([0.5, 3.], None), ([0.5, 0.5], 0.),
+                   ([0.5, 3.], None), ([2., 3.], 1.)):
+        result = separations.partition(feed, top, bottom, IDs, np.array(K))
+        if phi is None:
+            assert 0. < result < 1.
+        else:
+            assert result == phi
+            assert_allclose(top.imol[IDs], phi * feed.imol[IDs])
+        assert_allclose(top.imol[IDs] + bottom.imol[IDs], feed.imol[IDs])
+
 def test_separations_errors():
     from thermosteam import separations
     with pytest.raises(tmo.exceptions.InfeasibleRegion):
@@ -525,4 +543,5 @@ if __name__ == '__main__':
     test_functor()
     test_units_of_measure()
     test_registry_utilities()
+    test_partition_replaces_outlet_flows()
     test_separations_errors()
