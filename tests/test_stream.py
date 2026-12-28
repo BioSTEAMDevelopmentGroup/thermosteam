@@ -431,6 +431,38 @@ def test_multistream():
     assert stream.get_flow('g/s', 'Water') == stream.F_mass / 3.6 == 1.
     stream.empty()    
 
+def test_multistream_from_stream_and_multistream():
+    # A vapor in equilibrium with two liquid phases
+    tmo.settings.set_thermo(['Water', 'Butanol', 'Ethanol'], cache=True)
+    vapor = tmo.Stream(None, Water=1, Ethanol=2, phase='g', T=370)
+    liquids = tmo.MultiStream(None, L=[('Butanol', 3)], l=[('Water', 4)], T=350, phases=('L', 'l'))
+    stream = tmo.MultiStream.from_streams([vapor, liquids])
+    assert stream.phases == ('L', 'g', 'l')
+    assert stream['g'] is vapor
+    assert stream['L'] is liquids['L']
+    assert stream['l'] is liquids['l']
+    
+    # Flows are shared
+    assert_allclose(stream.imol['g', ('Water', 'Ethanol')], [1, 2])
+    assert_allclose(stream.imol['L', 'Butanol'], 3)
+    liquids.imol['l', 'Water'] = 5
+    vapor.imol['Water'] = 2
+    assert_allclose(stream.imol['l', 'Water'], 5)
+    assert_allclose(stream.imol['g', 'Water'], 2)
+    assert_allclose(stream.F_mol, vapor.F_mol + liquids.F_mol)
+    
+    # All phases are at the same temperature and pressure
+    assert liquids.T == 370
+    stream.T = 360
+    stream.P = 2 * 101325
+    for i in (vapor, liquids, liquids['L'], liquids['l']):
+        assert i.T == 360
+        assert i.P == 2 * 101325
+    
+    # Each phase can only be given once
+    with pytest.raises(ValueError):
+        tmo.MultiStream.from_streams([tmo.Stream(None, Water=1), liquids])
+
 def test_stream_indexing():
     tmo.settings.set_thermo(['Water', 'Ethanol', 'Methanol'], cache=True)
     tmo.settings.chemicals.define_group('Alcohol', ['Ethanol', 'Methanol'], [0.5, 0.5], wt=False)
@@ -600,6 +632,7 @@ if __name__ == '__main__':
     test_registration_alias()
     test_stream()
     test_multistream()
+    test_multistream_from_stream_and_multistream()
     test_copy_like()
     test_stream_indexing()
     test_mixing_balance()

@@ -262,18 +262,21 @@ class MultiStream(Stream):
         if not streams: raise ValueError('at least one stream must be passed')
         self = cls.__new__(cls)
         self._streams = streams_by_phase = {}
+        N_phases = 0
         for stream in streams:
             if isinstance(stream, MultiStream):
                 for i in stream: streams_by_phase[i.phase] = i
+                N_phases += len(stream)
             else:
                 streams_by_phase[stream.phase] = stream
+                N_phases += 1
+        if len(streams_by_phase) != N_phases: raise ValueError('each stream must have a different phase')
         phases = phase_tuple(streams_by_phase)
-        N_streams = len(streams)
-        if len(phases) != N_streams: raise ValueError('each stream must have a different phase')
         base, *others = streams
         self.characterization_factors = {}
-        self._thermal_condition = base._thermal_condition
-        for i in others: i._thermal_condition = base._thermal_condition
+        self._thermal_condition = thermal_condition = base._thermal_condition
+        for i in others: i._thermal_condition = thermal_condition
+        for i in streams_by_phase.values(): i._thermal_condition = thermal_condition
         self._load_thermo(thermo or base.thermo)
         self.price = 0
         self._imol = MolarFlowIndexer.from_data(
