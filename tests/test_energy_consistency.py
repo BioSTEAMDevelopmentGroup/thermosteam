@@ -223,9 +223,9 @@ def test_pure_reference_state():
 
 # %% Mixtures
 
-def PR_thermo(IDs, energy):
+def PR_thermo(IDs, energy, ideal_gas_reference=False):
     chemicals = tmo.Chemicals(IDs, cache=True)
-    mixture = tmo.PR78Mixture.from_chemicals(chemicals, energy=energy)
+    mixture = tmo.PR78Mixture.from_chemicals(chemicals, energy=energy, ideal_gas_reference=ideal_gas_reference)
     return tmo.Thermo(chemicals, mixture, pkg='PR')
 
 def mixture_phase(thermo, phase, mol):
@@ -277,6 +277,64 @@ def test_mixture_heat_capacity_and_energy_balance():
             assert_heat_capacity(mixture, phase, mol, T, P)
             H = mixture.H(phase, mol, T, P)
             assert_allclose(mixture.solve_T_at_HP(phase, mol, H, T - 20, P), T, rtol=1e-6)
+
+def test_EOS_mixture_ideal_gas_reference():
+    # With the ideal gas as the reference of liquids, the liquid and the gas 
+    # share the ideal gas enthalpy, entropy, and heat capacity, so they differ 
+    # by their departures alone
+    IDs = ['Propane', 'Butane', 'Pentane']
+    mol = np.array([0.3, 0.4, 0.3])
+    T, P = 320., 10e5 # Subcooled liquid with a (metastable) gas root
+    for energy in (None, 'Lee-Kesler'):
+        thermo = PR_thermo(IDs, energy, ideal_gas_reference=True)
+        mixture = thermo.mixture
+        eos_l, *_ = mixture.eos_args('l', mol, T, P, energy=True)
+        eos_g, *_ = mixture.eos_args('g', mol, T, P, energy=True)
+        assert tmo.free_energy.liquid_extension_margin(eos_l) > 0
+        for name, departure in [('H', 'H_dep'), ('S', 'S_dep'), ('Cn', 'Cp_dep')]:
+            gas = getattr(mixture, name)('g', mol, T, P)
+            liquid = getattr(mixture, name)('l', mol, T, P)
+            assert_allclose(gas - liquid, getattr(eos_g, departure + '_g') - getattr(eos_l, departure + '_l'), rtol=1e-9, err_msg=f'{energy} {name}')
+        # Liquid energies remain consistent (dH = T dS + V dP and Cn = dH/dT)
+        _, H, S, V = mixture_phase(thermo, 'l', mol)
+        for T1, T2, P1, P2 in [(280., 320., 30e5, 80e5), (330., 350., 20e5, 30e5)]:
+            assert_cycle(H, S, V, T1, T2, P1, P2, rtol=1e-4, kinks=lambda P: [])
+        for T, P in [(300., 30e5), (340., 20e5)]:
+            assert_heat_capacity(mixture, 'l', mol, T, P)
+            assert_allclose(mixture.solve_T_at_HP('l', mol, mixture.H('l', mol, T, P), T - 20, P), T, rtol=1e-6)
+
+def test_EOS_mixture_ideal_gas_reference_state():
+    # With the ideal gas as the reference of liquids, the reference phase of 
+    # each pure chemical keeps its reference enthalpy and entropy at the 
+    # reference temperature and pressure (as heats of formation require)
+    IDs = ['Pentane', 'Water', 'Ethanol', 'Propane', 'Methane', 'Nitrogen']
+    for energy in (None, 'Lee-Kesler'):
+        thermo = PR_thermo(IDs, energy, ideal_gas_reference=True)
+        mixture = thermo.mixture
+        for i, chemical in enumerate(thermo.chemicals.tuple):
+            mol = np.zeros(len(IDs))
+            mol[i] = 1
+            phase = chemical.phase_ref
+            assert_allclose(mixture.H(phase, mol, chemical.T_ref, chemical.P_ref), chemical.H_ref, atol=1e-9, err_msg=f'{energy} {chemical}')
+            assert_allclose(mixture.S(phase, mol, chemical.T_ref, chemical.P_ref), chemical.S0, atol=1e-12, err_msg=f'{energy} {chemical}')
+
+def test_EOS_mixture_ideal_gas_reference_vaporization():
+    # With the ideal gas as the reference of liquids, the enthalpy and entropy 
+    # of vaporization of a pure chemical at the saturation pressure of the 
+    # equation of state are those of the equation of state (the liquid and 
+    # the vapor have the same Gibbs energy)
+    thermo = PR_thermo(['Propane', 'Pentane', 'Water'], None, ideal_gas_reference=True)
+    mixture = thermo.mixture
+    for i, chemical in enumerate(thermo.chemicals.tuple):
+        mol = np.zeros(3)
+        mol[i] = 1
+        for Tr in (0.6, 0.75, 0.9):
+            T = Tr * chemical.Tc
+            P = chemical.eos.Psat(T, polish=True)
+            Hvap = mixture.H('g', mol, T, P) - mixture.H('l', mol, T, P)
+            Svap = mixture.S('g', mol, T, P) - mixture.S('l', mol, T, P)
+            assert_allclose(Hvap, mixture.Hvap(mol, T, P), rtol=1e-6, err_msg=f'{chemical} {T} K')
+            assert_allclose(Svap, Hvap / T, rtol=1e-6, err_msg=f'{chemical} {T} K')
 
 def test_activity_coefficient_mixture_isobar():
     # Liquid excess energies from the activity model are consistent (dH = T dS)
@@ -424,6 +482,9 @@ if __name__ == '__main__':
     test_pure_reference_state()
     test_EOS_mixture_cycles()
     test_mixture_heat_capacity_and_energy_balance()
+    test_EOS_mixture_ideal_gas_reference()
+    test_EOS_mixture_ideal_gas_reference_state()
+    test_EOS_mixture_ideal_gas_reference_vaporization()
     test_activity_coefficient_mixture_isobar()
     test_extended_mixture_liquid()
     test_extended_liquid_mixture_with_light_gases()

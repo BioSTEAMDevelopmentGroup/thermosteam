@@ -313,17 +313,20 @@ def test_eos_mixture_with_other_chemicals():
 
 def test_eos_mixture_subset():
     # A subset of a thermodynamic property package keeps the chemicals in the 
-    # equation of state and the method for departure energies
+    # equation of state, the method for departure energies, and the reference
+    # of liquids
     chemicals = tmo.Chemicals([tmo.Chemical('Glucose', phase='s'), 'Propane', 'Butane', 'Pentane'], cache=True)
-    mixture = tmo.PR78Mixture.from_chemicals(chemicals, energy='Lee-Kesler')
-    thermo = tmo.Thermo(chemicals, mixture, pkg='PR')
-    subset = thermo.subset(['Glucose', 'Butane', 'Pentane'])
-    assert type(subset.mixture) is tmo.PR78Mixture
-    assert subset.mixture.energy == 'Lee-Kesler'
-    assert [i.ID for _, i in subset.mixture.eos_chemical_index.values()] == ['Butane', 'Pentane']
-    mol = np.array([0.2, 0.5, 0.3])
-    for phase, T, P in [('g', 420., 5e5), ('l', 300., 20e5)]:
-        assert_allclose(subset.mixture.H(phase, mol, T, P), thermo.mixture.H(phase, np.array([0.2, 0., 0.5, 0.3]), T, P), rtol=1e-12)
+    for ideal_gas_reference in (False, True):
+        mixture = tmo.PR78Mixture.from_chemicals(chemicals, energy='Lee-Kesler', ideal_gas_reference=ideal_gas_reference)
+        thermo = tmo.Thermo(chemicals, mixture, pkg='PR')
+        subset = thermo.subset(['Glucose', 'Butane', 'Pentane'])
+        assert type(subset.mixture) is tmo.PR78Mixture
+        assert subset.mixture.energy == 'Lee-Kesler'
+        assert subset.mixture.ideal_gas_reference == ideal_gas_reference
+        assert [i.ID for _, i in subset.mixture.eos_chemical_index.values()] == ['Butane', 'Pentane']
+        mol = np.array([0.2, 0.5, 0.3])
+        for phase, T, P in [('g', 420., 5e5), ('l', 300., 20e5)]:
+            assert_allclose(subset.mixture.H(phase, mol, T, P), thermo.mixture.H(phase, np.array([0.2, 0., 0.5, 0.3]), T, P), rtol=1e-12)
 
 def test_gibbs_excess_mixture_gas_volume():
     # Molar volumes follow Amagat's law (no excess volume)

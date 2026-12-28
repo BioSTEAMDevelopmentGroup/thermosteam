@@ -20,6 +20,11 @@ from ..free_energy import (
     liquid_extension_margin,
     liquid_extension_anchor_multicomponent,
     liquid_extension_departure,
+    get_excess_energy,
+    Gas_Enthalpy_Ref_Gas,
+    Gas_Entropy_Ref_Gas,
+    Excess_Gas_Enthalpy_Ref_Gas,
+    Excess_Gas_Entropy_Ref_Gas,
 )
 from ..lee_kesler import LeeKesler
 from ..hayden_oconnell import HaydenOConnell
@@ -861,13 +866,25 @@ class EOSMixture(Mixture):
     volumes, and heats of vaporization are still given by the cubic equation 
     of state.
     
+    By default, liquid enthalpies, entropies, and heat capacities follow the 
+    liquid heat capacity models of the pure chemicals, to which the departure 
+    of the mixture minus the departures of the pure reference liquids is 
+    added (see :mod:`~thermosteam.free_energy`). By passing 
+    `ideal_gas_reference=True`, they are instead the ideal gas properties
+    plus the liquid departures, as for gases (and as in process simulators 
+    with equation of state property packages; e.g., Peng-Robinson in DWSIM). 
+    The reference phase of each chemical keeps its reference enthalpy and 
+    entropy at the reference temperature and pressure, so that enthalpies 
+    remain consistent with heats of formation. Only chemicals in the 
+    equation of state are affected.
+    
     """
     __slots__ = (
         'chemicals', 'eos_chemical_index', 'Cn_ideal', 'mu', 'V_ideal', 
         'kappa', 'sigma', 'epsilon', 'MWs', 
         'H_ideal', 'S_ideal', 
         'H_excess', 'S_excess', 
-        'eos_cache', 'active_eos', 'energy_EOS',
+        'eos_cache', 'active_eos', 'energy_EOS', 'ideal_gas_reference',
         'liquid_extension_anchor_key', 'liquid_extension_anchor_eos',
     )
     chemsep_db = None
@@ -877,9 +894,10 @@ class EOSMixture(Mixture):
     
     def __init__(self, chemicals, eos_chemical_index, 
                  Cn_ideal, H_ideal, S_ideal, 
-                 mu, V, kappa, sigma, epsilon, MWs, energy=None):
+                 mu, V, kappa, sigma, epsilon, MWs, energy=None, ideal_gas_reference=False):
         self.chemicals = chemicals
         self.eos_chemical_index = eos_chemical_index
+        self.ideal_gas_reference = ideal_gas_reference
         if energy is None:
             self.energy_EOS = self.EOS
         elif energy in self.energy_methods:
@@ -922,8 +940,39 @@ class EOSMixture(Mixture):
                 for chemical in eos_chemicals:
                     handle = getattr(chemical, name)
                     E_excess_phase.append(
-                        getattr(handle, phase, handle)
+                        getattr(handle, 'g' if ideal_gas_reference else phase, handle)
                     )
+        
+        if ideal_gas_reference:
+            # Liquids of chemicals in the equation of state follow the ideal gas models
+            Cn_handles = list(Cn_ideal.models)
+            H_handles = list(H_ideal.models)
+            S_handles = list(S_ideal.models)
+            for i, (k, chemical) in eos_chemical_index.items():
+                Cn = Cn_handles[i]
+                H = H_handles[i]
+                S = S_handles[i]
+                H_g = H.g
+                S_g = S.g
+                if chemical.phase_ref == 'l':
+                    # The ideal gas is anchored at the reference liquid, which
+                    # keeps its reference enthalpy and entropy
+                    T_ref = chemical.T_ref
+                    P_ref = chemical.P_ref
+                    eos = chemical.energy_eos
+                    H_g = Gas_Enthalpy_Ref_Gas.functor(Cn.g, T_ref, chemical.H_ref)
+                    S_g = Gas_Entropy_Ref_Gas.functor(Cn.g, T_ref, P_ref, chemical.S0)
+                    H_dep_ref = Excess_Gas_Enthalpy_Ref_Gas.functor(eos, get_excess_energy(eos, T_ref, P_ref, 'H', 'l'))
+                    S_dep_ref = Excess_Gas_Entropy_Ref_Gas.functor(eos, get_excess_energy(eos, T_ref, P_ref, 'S', 'l'))
+                    for phase in 'lg':
+                        self.H_excess[phase][k] = H_dep_ref
+                        self.S_excess[phase][k] = S_dep_ref
+                Cn_handles[i] = type(Cn)(Cn.var, Cn.s, Cn.g, Cn.g, Cn.Tc)
+                H_handles[i] = type(H)(H.var, H.s, H_g, H_g, H.Tc)
+                S_handles[i] = type(S)(S.var, S.s, S_g, S_g, S.Tc)
+            Cn_ideal.models = tuple(Cn_handles)
+            H_ideal.models = tuple(H_handles)
+            S_ideal.models = tuple(S_handles)
     
     def solve_T_at_HP(self, phase, mol, H, T_guess, P):
         """Solve for temperature in Kelvin."""
@@ -1171,7 +1220,7 @@ class EOSMixture(Mixture):
     def options(self):
         """[dict] Keyword arguments of `from_chemicals` that recreate the 
         mixture with other chemicals."""
-        return dict(energy=self.energy)
+        return dict(energy=self.energy, ideal_gas_reference=self.ideal_gas_reference)
 
     @classmethod
     def from_chemicals(cls, chemicals, eos_chemical_index=None, cache=True, energy=None, **kwargs):
@@ -1192,6 +1241,11 @@ class EOSMixture(Mixture):
             Lee-Kesler equation of state with the mixing rules of Plöcker, 
             Knapp, and Prausnitz regardless of the cubic equation of state. 
             Defaults to the cubic equation of state.
+        ideal_gas_reference : bool, optional
+            Whether liquid enthalpies, entropies, and heat capacities are the
+            ideal gas properties plus the liquid departures (as for gases) 
+            instead of following the liquid heat capacity models of the pure 
+            chemicals. Defaults to False.
         **kwargs
             Other parameters of the mixture (given by subclasses).
     
@@ -1252,9 +1306,11 @@ class EOSMixture(Mixture):
         return type(name, (cls,), dict(EOS=EOS, cache={}))
 
     def __repr__(self):
+        options = ''
         energy = self.energy
-        if energy is None: return f"{type(self).__name__}(...)"
-        return f"{type(self).__name__}(..., energy={energy!r})"
+        if energy is not None: options += f", energy={energy!r}"
+        if self.ideal_gas_reference: options += ", ideal_gas_reference=True"
+        return f"{type(self).__name__}(...{options})"
 
     def _info(self):
         info = (
@@ -1263,6 +1319,7 @@ class EOSMixture(Mixture):
         )
         energy = self.energy
         if energy is not None: info += f",\n    energy={energy!r}"
+        if self.ideal_gas_reference: info += ",\n    ideal_gas_reference=True"
         return info + "\n)"
 
 
